@@ -50,7 +50,8 @@ async function ensureBuild() {
     }
     return false;
   }
-  if (!builtAt || ['package.json', 'package-lock.json', 'index.html', 'vite.config.ts'].some(name => statSync(path.join(root, name)).mtimeMs > builtAt) || await newer(path.join(root, 'src')) || await newer(path.join(root, 'shared')))
+  const assets = path.join(root, 'public');
+  if (!builtAt || ['package.json', 'package-lock.json', 'index.html', 'vite.config.ts'].some(name => statSync(path.join(root, name)).mtimeMs > builtAt) || await newer(path.join(root, 'src')) || await newer(path.join(root, 'shared')) || (existsSync(assets) && await newer(assets)))
     await run('npm', ['run', 'build']);
 }
 async function run(file, args) {

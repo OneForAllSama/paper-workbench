@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import pdfParse from "pdf-parse/lib/pdf-parse.js";
-import { XMLParser } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import * as cheerio from "cheerio";
-import { ApiError, secureDownload } from "./network.mjs";
+import { ApiError, hasConfiguredProxy, modelFetch, secureDownload } from "./network.mjs";
 import { extractPdfAbstract } from "./pdf-abstract.mjs";
 import { authorsFromPdfInfo, metadataNames } from './paper-metadata.mjs';
 
@@ -50,6 +50,7 @@ export function arxivId(input) {
 export function parseArxivFeed(xml) {
   let parsed;
   try {
+    if (XMLValidator.validate(xml) !== true) throw new Error("Invalid XML");
     parsed = new XMLParser({
       ignoreAttributes: false,
       attributeNamePrefix: "@_",
@@ -60,7 +61,10 @@ export function parseArxivFeed(xml) {
       502,
     );
   }
-  return array(parsed.feed?.entry)
+  if (!Object.hasOwn(parsed, "feed"))
+    throw new ApiError("arXiv returned an unreadable response. Please try again.", 502);
+  const entries = array(parsed.feed?.entry);
+  const papers = entries
     .map((entry) => {
       const identifier = arxivId(String(entry.id || ""));
       if (!identifier || !entry.title) return null;
@@ -86,17 +90,65 @@ export function parseArxivFeed(xml) {
       };
     })
     .filter(Boolean);
+  // An error payload can be a valid Atom feed. Do not evict a known good search.
+  if (entries.length && !papers.length)
+    throw new ApiError("arXiv did not return valid paper records.", 502);
+  return papers;
 }
 
-export async function searchArxiv(query, download = secureDownload) {
+// The only input to this endpoint is encoded query data. Never send a supplied
+// URL or follow a redirect when asking the configured proxy to resolve arXiv.
+async function arxivMetadata(params, download, fetchImpl = modelFetch) {
   const url = new URL("https://export.arxiv.org/api/query");
+  url.search = new URLSearchParams(params);
+  const maxBytes = 3 * 1024 * 1024;
+  const timeout = 25_000;
+  const deadline = Date.now() + timeout;
+  try {
+    const result = await download(url.href, { maxBytes, timeout, redirects: 0 });
+    return parseArxivFeed(result.buffer.toString("utf8"));
+  } catch (error) {
+    if (download !== secureDownload || error.code !== "SOURCE_DNS" || !hasConfiguredProxy(url))
+      throw error;
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new ApiError("arXiv search timed out.", 504);
+  const signal = AbortSignal.timeout(remaining);
+  try {
+    const response = await fetchImpl(url.href, {
+      method: "GET", redirect: "error", signal,
+      headers: { accept: "application/atom+xml", "user-agent": "PaperWorkbench/0.1", "accept-encoding": "identity" },
+    });
+    if (response.status !== 200 || response.redirected || !response.body) {
+      void response.body?.cancel().catch(() => {});
+      throw new ApiError("Unable to retrieve arXiv metadata.", 502);
+    }
+    if (Number(response.headers.get("content-length")) > maxBytes) {
+      void response.body.cancel().catch(() => {});
+      throw new ApiError("arXiv metadata exceeds the download size limit.", 413);
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > maxBytes)
+        throw new ApiError("arXiv metadata exceeds the download size limit.", 413);
+      chunks.push(chunk);
+    }
+    return parseArxivFeed(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (signal.aborted) throw new ApiError("arXiv search timed out.", 504);
+    throw new ApiError("Unable to retrieve arXiv metadata.", 502);
+  }
+}
+
+export async function searchArxiv(query, download = secureDownload, fetchImpl = modelFetch) {
   // Quoting the whole query prevents accidentally treating user prose as API operators.
-  url.searchParams.set("search_query", `all:"${query.replace(/["\\]/g, " ")}"`);
-  url.searchParams.set("start", "0");
-  url.searchParams.set("max_results", "15");
-  url.searchParams.set("sortBy", "relevance");
-  const result = await download(url.href, { maxBytes: 3 * 1024 * 1024 });
-  return parseArxivFeed(result.buffer.toString("utf8"));
+  return arxivMetadata({
+    search_query: `all:"${query.replace(/["\\]/g, " ")}"`,
+    start: "0", max_results: "15", sortBy: "relevance",
+  }, download, fetchImpl);
 }
 
 // PDF text spans may be complete lines, words, or individual glyphs. Preserve
@@ -348,11 +400,7 @@ export class Ingestor {
   async importArxiv(identifier) {
     let metadata;
     try {
-      const result = await this.download(
-        `https://export.arxiv.org/api/query?id_list=${encodeURIComponent(identifier)}`,
-        { maxBytes: 3 * 1024 * 1024 },
-      );
-      metadata = parseArxivFeed(result.buffer.toString("utf8"))[0];
+      [metadata] = await arxivMetadata({ id_list: identifier }, this.download);
     } catch {
       /* arXiv API availability varies; its abstract page is an independent fallback. */
     }

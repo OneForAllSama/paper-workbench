@@ -19,7 +19,7 @@ export const BACKUP_MAX_BYTES=200*1024*1024;
 const MAX_UPLOAD=100*1024*1024,MAX_FILES=75*1024*1024;
 const categories=['papers','annotations','activities','conversations','chats','collections'];
 const blocked=new Set(['__proto__','prototype','constructor']);
-const omitted=new Set(['settings','profiles','disabledProfiles','apiKey','api_key','authorization','Authorization','baseUrl','endpoint','extraBody','filePath','localPath','localPdfUrl','recommendationCache','profileId','profileName']);
+const omitted=new Set(['settings','profiles','disabledProfiles','apiKey','api_key','authorization','Authorization','baseUrl','endpoint','extraBody','filePath','localPath','localPdfUrl','recommendationCache','impactCache','profileId','profileName']);
 const id=value=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\u0000-\u001f]/.test(value);
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const sha=value=>createHash('sha256').update(value).digest('hex');

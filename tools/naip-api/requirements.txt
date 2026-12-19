@@ -1,0 +1,8 @@
+# Install a CUDA-capable PyTorch build for the host GPU and driver.
+torch>=2.8,<3
+transformers>=4.57.3,<5
+peft>=0.17,<0.19
+accelerate>=1.10,<2
+bitsandbytes>=0.48,<0.52
+safetensors>=0.6,<1
+huggingface-hub>=0.34,<1

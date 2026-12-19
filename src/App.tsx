@@ -1,3 +1,7 @@
+import {ImpactAction, ImpactBadge, type ImpactUpdate} from './PaperImpact';
+import type {CitationSearch} from './SearchCitations';
+import {useSearchScoring, type SearchScoring} from './SearchScoring';
+import {compareImpact, matchLibraryResults} from './collections';
 import WorkspaceBackup from './WorkspaceBackup';
 import OnboardingCard,{onboardingDismissed,reopenOnboarding} from './OnboardingCard';
 import {isDemoWorkspace} from './workspace-mode';
@@ -98,7 +102,7 @@ import LibraryWorkspace,{PaperFolderButton} from "./LibraryWorkspace";
 import { filterLibraryTag } from "./library-tags";
 import AssistantDock, { defaultAssistantWidth } from "./AssistantDock";
 import { readCompanionMode, saveCompanionMode, type CompanionMode } from "./assistant-layout";
-import { selectionErrorMessage } from "./selection-errors";
+import { ApiRequestError, selectionErrorMessage } from "./selection-errors";
 import { pageLabel } from "./page-label";
 import ReadingTools from "./ReadingTools";
 const FigureManager = lazy(() => import("./FigureManager"));
@@ -131,10 +135,13 @@ function download(text: string, name: string, type = "text/markdown") {
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 }
 
+type SearchStatus = {kind:'cached'|'fallback'|'miss'|'partial'; time?:number; offline?:boolean};
+type SearchNotice = {message:string; action?:string; q:string; source:string; failure:boolean};
 export default function App() {
   const { locale, setLocale } = useLocale();
   const [view, setView] = useState<View>(()=>{const initial=workspaceLocation(location.href);return initial.view==='paper'?'discover':initial.view;});
   const demo = isDemoWorkspace();
+  const scoring = useSearchScoring(!demo && view === "discover");
   const [libraryLoaded,setLibraryLoaded]=useState(false);
   const [showBackup,setShowBackup]=useState(false);
   const [showGuide,setShowGuide]=useState(false);
@@ -236,8 +243,10 @@ export default function App() {
   const [importing, setImporting] = useState(false);
   const [query, setQuery] = useState("");
   const [libraryTag, setLibraryTag] = useState('');
+  const [rankByImpact, setRankByImpact] = useState(false);
   const [results, setResults] = useState<Paper[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchNotice,setSearchNotice]=useState<SearchNotice>();
   const [searchSource, setSearchSource] = useState("all");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -495,6 +504,10 @@ export default function App() {
       .then(setSettings)
       .catch((e) => setError(e.message));
     const { paperId: id, page, tab:initialTab,restoration } = initialNavigation.current;
+    // A link may only read existing results. Never start external queries from a URL.
+    const savedQuery=new URLSearchParams(location.search).get('cached')?.trim();
+    if(!id&&!demo&&view==='discover'&&savedQuery&&savedQuery.length<=300)
+      void search(savedQuery,'all','only');
     if (id)
       api<{ paper: Paper }>(`/papers/${encodeURIComponent(id)}`)
         .then((r) => { if (navigationRevision.current === revision && navigationIntent.current === intent) openPaper(r.paper, { page,tab:initialTab,historyMode:'replace',restoration }); })
@@ -551,6 +564,10 @@ export default function App() {
     setPapers(r.papers);
   }
   function navigate(v: View,historyMode:'push'|'none'='push') {
+    ++searchToken.current;
+    setSearching(false);
+    setSearchNotice(undefined);
+    scoring.reset();
     if(historyMode==='push')recordWorkspaceNavigation(workspaceUrl(location.href,{view:v}),{version:1,view:v});
     rememberOverview(true);
     if (view === "paper" && paper) saveReadingTab(paper.id, pdfDocumentKey(paper), tab);
@@ -560,6 +577,7 @@ export default function App() {
     setError("");
     setMobileNav(false);
     setResults(null);
+    setRankByImpact(false);
     if (v !== "paper") paperRef.current = undefined;
     const context = activateChat();
     if (v === "research") {
@@ -578,6 +596,10 @@ export default function App() {
     }
   }
   async function openPaper(p: Paper, intent?: { page?: number;tab?:'summary'|'paper';historyMode?:'push'|'replace'|'none';restoration?:WorkspaceHistory }) {
+    ++searchToken.current;
+    setSearching(false);
+    setSearchNotice(undefined);
+    scoring.reset();
     rememberOverview(true);
     if (view === "paper" && paper) saveReadingTab(paper.id, pdfDocumentKey(paper), tab);
     flushReadingPositions();
@@ -686,11 +708,33 @@ export default function App() {
       if (fileRef.current) fileRef.current.value = "";
     }
   }
-  async function search(q = query, source = searchSource) {
-    if (!q.trim()) return;
+  function removeCachedLink() {
+    const url=new URL(location.href);
+    if(url.searchParams.has('cached')){
+      url.searchParams.delete('cached');
+      url.searchParams.delete('sort');
+      history.replaceState(history.state,'',url);
+    }
+  }
+  function clearSearch() {
+    removeCachedLink();
+    ++searchToken.current;
+    setSearching(false);
+    setSearchNotice(undefined);
+    scoring.reset();
+    setResults(null);
+    setQuery("");
+    setError("");
+  }
+  async function search(q = query, source = searchSource, cache:'prefer'|'only'|'refresh'='prefer') {
+    if(cache!=='only')removeCachedLink();
+    if (!q.trim()) return clearSearch();
     const token = ++searchToken.current;
+    setSearchNotice(undefined);
+    scoring.reset();
     setQuery(q);
     setSearching(true);
+    setRankByImpact(false);
     setError("");
     rememberOverview(true);
     flushReadingPositions();
@@ -699,16 +743,42 @@ export default function App() {
     activateChat();
     setView("discover");
     try {
-      const r = await api<{ papers: Paper[]; warnings?: string[] }>(
-        "/search?q=" + encodeURIComponent(q) + "&source=" + source,
+      const r = await api<CitationSearch & { papers: Paper[]; warnings?: string[]; scoring?: SearchScoring; searchStatus?:SearchStatus }>(
+        "/search?q=" + encodeURIComponent(q) + "&source=" + source + (demo ? "" : "&cache="+cache),
       );
       if (token === searchToken.current) {
-        setResults(r.papers);
-        if (r.warnings?.length) setError(r.warnings.join(" "));
+        const found = demo ? r.papers : matchLibraryResults(r.papers, papers);
+        setResults(found);
+        if (!demo) scoring.accept(found, r.scoring, {
+          query:q, citationSource:r.citationSource, citations:r.citations,
+          sort:cache==='only'?new URLSearchParams(location.search).get('sort'):null,
+        });
+        const status=r.searchStatus;
+        const retry=t('重试','Retry');
+        if(status?.kind==='cached'||status?.kind==='fallback'){
+          const stamp=status.time?new Date(status.time).toLocaleString(locale==='zh'?'zh-CN':'en',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+          const note=status.kind==='fallback'
+            ?t('arXiv 暂时不可用，已显示上次检索结果','arXiv unavailable. Showing previous results')
+            :t('上次检索','Last retrieved');
+          const hint=status.offline?t('。如需检索新论文或更新评分，请启动联网版工作台。','. Start the live workbench for new searches and predictions.'):'';
+          setSearchNotice({q,source,message:note+' · '+stamp+hint,
+            action:status.offline?undefined:t('联网刷新','Refresh online'),failure:false});
+        }else if(status?.kind==='miss'){
+          setSearchNotice({q,source,failure:!found.length,
+            message:status.offline?t('本机没有这次检索的缓存。请启动联网版工作台后重试。','No cached results. Start the live workbench and retry.'):t('这次检索的缓存已失效。','These cached results have expired.'),
+            action:status.offline?retry:t('联网检索','Search online')});
+        }else if(status?.kind==='partial'||r.warnings?.length){
+          setSearchNotice({q,source,failure:!found.length,action:retry,message:found.length?
+            t('arXiv 暂时不可用，当前仅显示本地文库结果。','arXiv is unavailable. Showing local results only.'):
+            t('arXiv 暂时不可用，本地文库也没有匹配项。','arXiv is unavailable and no local results matched.')});
+        }
       }
     } catch (e) {
       if (token === searchToken.current) {
-        setError((e as Error).message);
+        const message=e instanceof ApiRequestError
+          ?(e.status>=500?t('检索服务暂时不可用，请稍后重试。','Search is unavailable. Please retry shortly.'):e.message)
+          :t('无法连接本地工作台。请确认服务已启动，然后重试。','Cannot reach the local workbench. Start the service and retry.');
+        setSearchNotice({q,source,message,action:t('重试','Retry'),failure:true});
         setResults([]);
       }
     } finally {
@@ -727,6 +797,9 @@ export default function App() {
         body: JSON.stringify({ favorite: !p.favorite }),
       });
       setPapers((xs) => xs.map((x) => (x.id === p.id ? r.paper : x)));
+      setResults((xs) => xs && xs.map((x) =>
+        x.id === p.id ? { ...x, favorite: r.paper.favorite } : x,
+      ));
       if (paperRef.current === p.id) setPaper(r.paper);
     } catch (e) {
       setError((e as Error).message);
@@ -1305,7 +1378,19 @@ export default function App() {
       : view === "discover" && results !== null
         ? results
         : papers;
-  const list = view === 'library' || view === 'saved' ? filterLibraryTag(unfilteredList, libraryTag) : unfilteredList;
+  const filteredList = view === 'library' || view === 'saved' ? filterLibraryTag(unfilteredList, libraryTag) : unfilteredList;
+  const canRank = !demo && (view === 'saved' || (view === 'discover' && results !== null));
+  const searchMessage = view==="discover" && results!==null && !searching ? searchNotice : undefined;
+  const scoredSearch = view === "discover" && results !== null && scoring.ready;
+  const list = scoredSearch ? scoring.list(filteredList) :
+    canRank && rankByImpact ? [...filteredList].sort(compareImpact) : filteredList;
+  const applyImpact: ImpactUpdate = (reviewed, impact) => {
+    // A concurrent bookmark or edit must not be overwritten by the reviewed snapshot.
+    const update = (item: Paper) => item.id === reviewed.id && item.impactRevision === reviewed.impactRevision
+      ? {...item, impact} : item;
+    setPapers(previous => previous.map(update));
+    setResults(previous => previous && previous.map(update));
+  };
   async function newConversation() {
     if (conversationBusy || chatting) return;
     setConversationBusy(true);
@@ -2123,7 +2208,7 @@ export default function App() {
               ) : null}
             </div>
           </>
-        ) : view === "library" ? <LibraryWorkspace papers={papers} settings={settings} onUpdated={updateCurrentPaper} onOpen={openPaper} onFavorite={favorite} onImport={()=>setShowImport(true)}/> : view === "usage" ? <UsagePage settings={settings} onConfigure={()=>setShowSettings(true)}/> : view === "research" ? (
+        ) : view === "library" ? <LibraryWorkspace papers={papers} onScored={applyImpact} settings={settings} onUpdated={updateCurrentPaper} onOpen={openPaper} onFavorite={favorite} onImport={()=>setShowImport(true)}/> : view === "usage" ? <UsagePage settings={settings} onConfigure={()=>setShowSettings(true)}/> : view === "research" ? (
           <div className="research-page">
             <header className="page-header">
               <div className="breadcrumb">
@@ -2236,7 +2321,7 @@ export default function App() {
                           className={searchSource === s ? "selected" : ""}
                           onClick={() => {
                             setSearchSource(s);
-                            if (results !== null) search(query, s);
+                            if (s !== searchSource && (results !== null || searching)) search(query, s);
                           }}
                         >
                           {label}
@@ -2251,6 +2336,7 @@ export default function App() {
                       <Upload size={13} /> {t("上传 PDF")}
                     </button>
                   </div>
+                  {!demo && scoring.options}
                   {results === null && (
                     <div className="topic-chips">
                       {welcomeQueries.map(([zh, en]) => (
@@ -2292,31 +2378,42 @@ export default function App() {
                       : view === "saved"
                         ? t("已收藏")
                         : t("最近阅读")}
-                    <span className="count">{list.length}</span>
+                    {!searching&&!searchMessage?.failure&&<span className="count">{list.length}</span>}
                   </h2>
                   {view === "discover" && results !== null ? (
                     <button
                       className="text-button"
-                      onClick={() => {
-                        setResults(null);
-                        setQuery("");
-                      }}
+                      onClick={clearSearch}
                     >
                       {t("清除搜索")}
                       <X size={13} />
                     </button>
                   ) : (
-                    <span className="muted-label">
+                    !canRank && <span className="muted-label">
                       <History size={13} /> {t("按添加时间")}
                     </span>
                   )}
                 </div>
+                {searchMessage&&<div className={'search-notice'+(searchMessage.failure?' is-error':'')} role={searchMessage.failure?'alert':'status'}>
+                  <span>{searchMessage.message}</span>
+                  {searchMessage.action&&<button type="button" className="text-button"
+                    onClick={()=>search(searchMessage.q,searchMessage.source,'refresh')}>{searchMessage.action}</button>}
+                </div>}
+                {scoredSearch && !searching && scoring.controls}
+                {canRank && !scoredSearch && !searching && list.length > 0 && <div className="impact-toolbar">
+                  <ImpactAction papers={list} onScored={applyImpact} onRank={() => setRankByImpact(true)}/>
+                  <select className="collection-sort" aria-label={t("排序", "Sort")}
+                    value={rankByImpact ? "impact" : "default"} onChange={e => setRankByImpact(e.target.value === "impact")}>
+                    <option value="default">{view === "saved" ? t("最近添加", "Recently added") : t("默认顺序", "Default order")}</option>
+                    <option value="impact">{t("预测影响力 ↓", "Impact ↓")}</option>
+                  </select>
+                </div>}
                 {searching ? (
                   <div className="loading-state">
                     <Loader2 className="spin" size={25} />
                     <p>{t("正在搜索研究文献…")}</p>
                   </div>
-                ) : list.length ? (
+                ) : searchMessage?.failure ? null : list.length ? (
                   <div className="paper-list">
                     {list.map((p, i) => (
                       <article className="paper-card" key={p.id || i}>
@@ -2346,6 +2443,7 @@ export default function App() {
                             </span>
                             <span>·</span>
                             {date(p)}
+                            {scoredSearch ? scoring.badge(p) : <ImpactBadge paper={p} showMissing={canRank && rankByImpact}/>}
                           </div>
                           <h3>{p.title}</h3>
                           <div className="card-authors">
@@ -2408,6 +2506,11 @@ export default function App() {
                         </div>
                       </article>
                     ))}
+                  </div>
+                ) : scoredSearch && scoring.filtered && filteredList.length ? (
+                  <div className="score-empty">
+                    {t('暂无符合分数条件的论文。', 'No results meet this score threshold yet.')}
+                    <button className="text-button" onClick={scoring.clearFilter}>{t('清除筛选','Clear filter')}</button>
                   </div>
                 ) : (
                   <div className="empty-state">

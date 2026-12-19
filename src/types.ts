@@ -118,7 +118,19 @@ export type Conversation = {
   createdAt?: string;
   source?: {kind?:string;conversationId?:string;messageId?:string;action?:string};
 };
+export type ImpactPrediction = {
+  score: number;
+  rawScore: number;
+  model: 'ssocean/NAIP';
+  createdAt: string;
+};
 export type Paper = {
+  searchScoreId?: string;
+  searchScores?: Partial<Record<'v1'|'v2.1',{score:number;rawScore:number}>>;
+  impactRevision?: string;
+  impactOrigin?: string;
+  impactUnavailable?: 'excerpt' | 'title' | 'abstract' | 'language' | 'length' | 'configuration';
+  impact?: ImpactPrediction;
   /** Opaque source-only identity for invalidating recommended questions. */
   recommendationSourceRevision?: string;
   pdfRevision?: string;

@@ -1,5 +1,7 @@
 import {registerWorkspaceBackup} from './workspace-backup.mjs';
 import {registerDemoWorkspace} from './demo-workspace.mjs';
+import { impactFields, registerImpactRoutes, searchScoring } from './impact.mjs';
+import { registerImpactDemo } from './impact-demo.mjs';
 import {registerMetadataRoutes} from './metadata-routes.mjs';
 import {groundCitations} from './citation-grounding.mjs';
 import { reportInputMode, reportImageBatchSize } from "./report-evidence.mjs";
@@ -27,6 +29,8 @@ import {
 } from "./storage.mjs";
 import { ApiError, secureDownload } from "./network.mjs";
 import { Ingestor, arxivId, searchArxiv } from "./ingest.mjs";
+import { citationService, citationTopic } from "./citations.mjs";
+import { arxivCache } from "./arxiv-cache.mjs";
 import {
   validateSettings,
   callModel,
@@ -73,6 +77,7 @@ const searchText = (paper) =>
 export async function createApp({
   dataDir = process.env.DATA_DIR || path.resolve(".local-data"),
   download = secureDownload,
+  searchOffline = false,
   fetchImpl,
 } = {}) {
   const store = await new Store(path.resolve(dataDir)).init();
@@ -103,7 +108,8 @@ export async function createApp({
   const visionJobs = new Set();
   let visionRequests = [];
   let assistRequests = [];
-  const searchCache = new Map();
+  const searchCache = arxivCache(store.directory);
+  const citations = citationService({directory:store.directory, fetchImpl});
   app.disable("x-powered-by");
   app.locals.store = store;
   app.use((request, response, next) => {
@@ -134,7 +140,8 @@ export async function createApp({
     }
     // A link may open the application shell from another site. API/data fetches
     // remain same-site only; navigation permission never grants API access.
-    const shellNavigation = request.method === "GET" && /^\/(?:en\/?|zh\/?)?$/.test(request.path) &&
+    const shellNavigation = request.method === "GET" &&
+      (/^\/(?:en\/?|zh\/?)?$/.test(request.path) || ["/impact-demo/", "/impact-demo/index.html"].includes(request.path)) &&
       request.headers["sec-fetch-mode"] === "navigate" &&
       request.headers["sec-fetch-dest"] === "document";
     if (request.headers["sec-fetch-site"] === "cross-site" && !shellNavigation)
@@ -143,9 +150,15 @@ export async function createApp({
       response.setHeader("Cache-Control", "no-store");
     next();
   });
+  if (searchOffline) {
+    app.use(['/api/search/score','/api/papers/:id/impact','/api/impact-demo'], (req, _res, next) =>
+      next(req.method === 'POST' ? new ApiError("Online scoring is not connected.", 503) : undefined));
+  }
   await registerDemoWorkspace(app);
   // Only this local source-bound image route accepts a larger JSON payload.
   app.use("/api/papers/:id/figures/:figureId/analyze", express.json({ limit: "6mb" }));
+  app.use(["/api/papers/:id/impact", "/api/search/score", "/api/search/citations"], express.json({ limit: "2kb", verify: (_request, _response, buffer) => assertUniqueJsonKeys(buffer.toString("utf8")) }));
+  app.use("/api/impact-demo", express.json({ limit: "64kb", verify: (_request, _response, buffer) => assertUniqueJsonKeys(buffer.toString("utf8")) }));
   app.use("/api/papers/:id/insights", express.json({ limit: "256kb", verify: (_request, _response, buffer) => assertUniqueJsonKeys(buffer.toString("utf8")) }));
   app.use("/api/chat", express.json({ limit: "6mb" }));
   app.use(express.json({ limit: "256kb" }));
@@ -162,6 +175,22 @@ export async function createApp({
       );
     return paper;
   };
+  // Scoring a batch can outlive the one-minute arXiv search cache. Keep recent
+  // results in memory so the score endpoint never needs arbitrary client text.
+  const searchSelections = new Map();
+  const getSearchPaper = (id, revision) => searchSelections.get(id + "/" + revision);
+  function searchResult(paper) {
+    const {impactRevision} = impactFields(paper);
+    const key = paper.id + "/" + impactRevision;
+    // Keep scores attached to the bounded selection, not to the query cache.
+    const entry = searchSelections.get(key) || { ...paper };
+    searchSelections.delete(key);
+    searchSelections.set(key, entry);
+    if (searchSelections.size > 1500) searchSelections.delete(searchSelections.keys().next().value);
+    return { ...paper, ...impactFields(entry), searchScoreId: paper.id, searchScores: cachedSearchScores(entry) };
+  }
+  const cachedSearchScores = registerImpactRoutes(app, { store, wrap, paperById, fetchImpl, getSearchPaper });
+  registerImpactDemo(app, { store, wrap, fetchImpl });
   registerMetadataRoutes(app,{store,wrap,paperById,fetchImpl});
   const bodyOf = (request) => {
     if (
@@ -361,6 +390,11 @@ export async function createApp({
           );
         return response.json({ paper: publicPaper(duplicate), existing: true });
       }
+      if (paper.arxivId) {
+        const {impactRevision} = impactFields(paper);
+        const result = getSearchPaper("arxiv:" + paper.arxivId, impactRevision);
+        if (result && impactFields(result).impact) paper.impactCache = {...result.impactCache};
+      }
       store.data.papers.unshift(paper);
       await store.save();
       response.status(201).json({ paper: publicPaper(paper) });
@@ -486,6 +520,25 @@ export async function createApp({
       response.json({ ok: true });
     }),
   );
+  app.post("/api/search/citations", wrap(async (request, response) => {
+    if (searchOffline) throw new ApiError("Offline preview uses saved citations only.",503);
+    const body = bodyOf(request);
+    if (!citationTopic(body.query) || Object.keys(body).some(k => !["query","refresh"].includes(k)) ||
+        ("refresh" in body && typeof body.refresh !== "boolean"))
+      throw new ApiError("Expected a search query and optional refresh flag.");
+    const papers = searchCache.get(body.query)?.papers;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    response.once("close", abort);
+    try {
+      const result = await citations.update(body.query, papers, body.refresh, controller.signal);
+      if (!response.destroyed) response.json(result);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      response.off("close", abort);
+    }
+  }));
   app.get(
     "/api/search",
     wrap(async (request, response) => {
@@ -494,7 +547,15 @@ export async function createApp({
       const source = request.query.source || "all";
       if (!["all", "local", "arxiv"].includes(source))
         throw new ApiError("Search source must be all, local, or arxiv.");
-      if (!query) return response.json({ papers: [], warnings: [] });
+      const only = searchOffline || request.query.cache === "only";
+      const prefer = only || request.query.cache === "prefer";
+      const refresh = !only && request.query.cache === "refresh";
+      let searchStatus, citationSource, snapshot;
+      const send = (papers, warnings = []) => response.json({
+        papers, warnings, searchStatus, citationSource, citations:snapshot,
+        scoring: { ...searchScoring(), ...(only ? { cacheOnly: true } : {}) },
+      });
+      if (!query) return send([]);
       if (query.length > 300)
         throw new ApiError("Search query is limited to 300 characters.");
       const words = query.toLowerCase().split(/\s+/);
@@ -502,37 +563,62 @@ export async function createApp({
         .filter((paper) =>
           words.every((word) => searchText(paper).includes(word)),
         )
-        .map((paper) => publicPaper(paper, false));
+        .map((paper) => {
+          const result = publicPaper(paper, false);
+          delete result.searchScoreId;
+          delete result.searchScores;
+          return result;
+        });
       if (source === "local")
-        return response.json({ papers: local, warnings: [] });
+        return send(local);
       let remote;
       const warnings = [];
+      const cached = refresh ? undefined : searchCache.get(query, { freshOnly: !prefer });
       try {
-        const cached = searchCache.get(query);
-        if (cached && Date.now() - cached.time < 60000) remote = cached.papers;
-        else {
+        if (cached && (cached.papers.length || !only)) {
+          remote = cached.papers;
+          if (only || Date.now() - cached.time >= 60000)
+            searchStatus = {kind: "cached", time: cached.time, offline: searchOffline};
+        } else if (only) {
+          searchStatus = {kind: "miss", offline: searchOffline};
+          remote = [];
+        } else {
           remote = await searchArxiv(query, download);
-          if (searchCache.size > 100) searchCache.clear();
-          searchCache.set(query, { time: Date.now(), papers: remote });
+          searchCache.put(query, { time: Date.now(), papers: remote });
         }
       } catch (error) {
-        if (source === "arxiv") throw error;
-        remote = [];
-        warnings.push(
-          `arXiv search is unavailable: ${error.message} Local library results are shown.`,
-        );
+        const fallback = searchCache.get(query);
+        if (fallback?.papers.length) {
+          remote = fallback.papers;
+          searchStatus = {kind:"fallback", time:fallback.time};
+          warnings.push("arXiv is unavailable. Showing cached results from the last 24 hours.");
+        } else {
+          if (source === "arxiv") throw error;
+          searchStatus = {kind:"partial"};
+          remote = [];
+          warnings.push(
+            `arXiv search is unavailable: ${error.message} Local library results are shown.`,
+          );
+        }
+      }
+      if (remote.length && citationTopic(query)) {
+        citationSource = citations.provider;
+        snapshot = citations.read(query, remote);
+      }
+      remote = remote.map(searchResult);
+      if (source === "arxiv") return send(remote, warnings);
+      // A local duplicate can display the public result's score only if this
+      // search actually returned the same arXiv record and the metadata match.
+      const matches = new Map(remote.map(p => [p.arxivId || p.url, p]));
+      for (const paper of local) {
+        const hit = matches.get(paper.arxivId || paper.url);
+        if (hit && hit.impactRevision === paper.impactRevision) {
+          paper.searchScoreId = hit.searchScoreId;
+          paper.searchScores = hit.searchScores;
+        }
       }
       const seen = new Set(local.map((paper) => paper.arxivId || paper.url));
-      const papers =
-        source === "all"
-          ? [
-              ...local,
-              ...remote.filter(
-                (paper) => !seen.has(paper.arxivId || paper.url),
-              ),
-            ]
-          : remote;
-      response.json({ papers, warnings });
+      return send([...local, ...remote.filter(paper => !seen.has(paper.arxivId || paper.url))], warnings);
     }),
   );
   app.get("/api/papers/:id/figures", wrap(async (request, response) => {
