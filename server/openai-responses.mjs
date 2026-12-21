@@ -11,7 +11,7 @@ function inputItems(message) {
     return [{type:'function_call_output', call_id:message.tool_call_id, output:message.content}];
   }
   const content = Array.isArray(message.content) ? message.content.map(part => {
-    if (part.type === 'text') return {type:'input_text', text:part.text};
+    if (part.type === 'text') return {type:message.role === 'assistant' ? 'output_text' : 'input_text', text:part.text};
     if (part.type === 'image_url') return {type:'input_image', image_url:part.image_url.url, detail:part.image_url.detail || 'auto'};
     throw new ApiError('Unsupported content in the OpenAI Responses request.');
   }) : message.content;

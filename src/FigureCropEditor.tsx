@@ -5,7 +5,7 @@ type Drag={id:number;mode:string;x:number;y:number;crop?:CropRect};
 const clamp=(n:number,min=0,max=1)=>Math.min(max,Math.max(min,n));
 export default function FigureCropEditor({crop,onChange,children,disabled=false,editing=false}:{crop?:CropRect;onChange:(crop:CropRect)=>void;children:ReactNode;disabled?:boolean;editing?:boolean}) {
   const {t}=useLocale(),host=useRef<HTMLDivElement>(null),drag=useRef<Drag|undefined>(undefined);
-  const point=(event:PointerEvent)=>{const rect=host.current!.getBoundingClientRect();return {x:clamp((event.clientX-rect.left)/rect.width),y:clamp((event.clientY-rect.top)/rect.height)};};
+  const point=(event:PointerEvent)=>{const rect=host.current!.getBoundingClientRect();if(!rect.width||!rect.height)return {x:0,y:0};return {x:clamp((event.clientX-rect.left)/rect.width),y:clamp((event.clientY-rect.top)/rect.height)};};
   function start(event:PointerEvent) {
     if(disabled||!editing||event.button!==0)return;
     const target=event.target as HTMLElement,mode=target.dataset.handle|| (target.closest('.figure-crop-rect')?'move':'draw');
@@ -23,7 +23,7 @@ export default function FigureCropEditor({crop,onChange,children,disabled=false,
     }
     if(right-x>=.005&&bottom-y>=.005)onChange({x,y,width:right-x,height:bottom-y});
   }
-  return <div ref={host} className={`figure-crop-editor ${disabled?'is-disabled':''} ${editing?'is-editing':''}`} onPointerDown={start} onPointerMove={move} onPointerUp={()=>{drag.current=undefined;}} onPointerCancel={()=>{drag.current=undefined;}} aria-label={editing?t('在原始页面上拖动选择图表区域','Drag on the source page to select a figure'):t('原始页面预览，可上下滚动','Source page preview; scroll to inspect')}>
+  return <div ref={host} className={`figure-crop-editor ${disabled?'is-disabled':''} ${editing?'is-editing':''}`} onPointerDown={start} onPointerMove={move} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);drag.current=undefined;}} onPointerCancel={()=>{drag.current=undefined;}} onLostPointerCapture={()=>{drag.current=undefined;}} aria-label={editing?t('在原始页面上拖动选择图表区域','Drag on the source page to select a figure'):t('原始页面预览，可上下滚动','Source page preview; scroll to inspect')}>
     {children}
     {crop&&<div className="figure-crop-rect" style={{left:`${crop.x*100}%`,top:`${crop.y*100}%`,width:`${crop.width*100}%`,height:`${crop.height*100}%`}}><span className="figure-crop-label">{t('待核对裁切','Crop to review')}</span>{['nw','ne','sw','se'].map(handle=><span className={`figure-crop-handle ${handle}`} data-handle={handle} key={handle}/>)}</div>}
   </div>;

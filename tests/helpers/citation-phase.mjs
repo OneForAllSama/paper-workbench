@@ -2,7 +2,9 @@
 // model phase without changing their researcher/critic/tool-round fixtures.
 // Dedicated citation-grounding tests exercise ID selection and full API results.
 export function isCitationPhase(options){
- const body=JSON.parse(options.body);return (body.system||body.messages?.[0]?.content||'').startsWith('You align existing source citations');
+ const body=JSON.parse(options.body);
+ const system=Array.isArray(body.system)?body.system.map(part=>part.text||'').join('\n'):body.system;
+ return (system||body.messages?.[0]?.content||'').startsWith('You align existing source citations');
 }
 export function withEmptyCitationPhase(fetchImpl){
  if(!fetchImpl)return fetchImpl;

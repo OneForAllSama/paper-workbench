@@ -8,25 +8,28 @@ type Proposal={proposalId:string;paperId:string;metadata:{authors:string[];insti
 type Result={paper:Paper;proposal?:Proposal;error?:string;fields:Field[];changeId?:string};
 export function MetadataRepair({papers,settings,onUpdated,onClose}:{papers:Paper[];settings:Settings;onUpdated:(paper:Paper)=>void;onClose:()=>void}){
  const {t}=useLocale();const [phase,setPhase]=useState<'confirm'|'extract'|'review'>('confirm'),[results,setResults]=useState<Result[]>([]),[progress,setProgress]=useState(0),[busy,setBusy]=useState(false);
- const abort=useRef(new AbortController()),dialog=useRef<HTMLDialogElement>(null);
- useEffect(()=>()=>abort.current.abort(),[]);
- useEffect(()=>{if(phase!=='confirm'){dialog.current?.showModal();}},[phase]);
+ const abort=useRef<AbortController|null>(null),dialog=useRef<HTMLDialogElement>(null);
+ useEffect(()=>()=>{abort.current?.abort();if(dialog.current?.open)dialog.current.close?.();},[]);
+ useEffect(()=>{if(phase!=='confirm'&&dialog.current&&!dialog.current.open){dialog.current.showModal?.();}},[phase]);
  async function extract(selection:{profileId:string;model:string;modelReasoning?:Settings['modelReasoning']}){
+  abort.current?.abort();
+  const controller=new AbortController();
+  abort.current=controller;
   setPhase('extract');const next:Result[]=[];
-  for(const paper of papers){if(abort.current.signal.aborted)break;setProgress(next.length+1);
-   try{const proposal=await api<Proposal>(`/papers/${paper.id}/metadata/extract`,{method:'POST',signal:abort.current.signal,body:JSON.stringify(selection)});const fields:Field[]=[];
+  for(const paper of papers){if(controller.signal.aborted)break;setProgress(next.length+1);
+   try{const proposal=await api<Proposal>(`/papers/${paper.id}/metadata/extract`,{method:'POST',signal:controller.signal,body:JSON.stringify(selection)});const fields:Field[]=[];
     if(proposal.metadata.authors.length&&!proposal.before.authors.length)fields.push('authors');
     if(proposal.metadata.institutions.length&&!proposal.before.institutions.length)fields.push('institutions');
     if(proposal.metadata.abstract&&(!proposal.before.abstract||proposal.before.abstractIsExcerpt))fields.push('abstract');
     next.push({paper,proposal,fields});
-   }catch(error){if(abort.current.signal.aborted)return true;next.push({paper,error:(error as Error).message,fields:[]});}
+   }catch(error){if(controller.signal.aborted)return true;next.push({paper,error:(error as Error).message,fields:[]});}
    setResults([...next]);
   }
-  if(!abort.current.signal.aborted)setPhase('review');return true;
+  if(!controller.signal.aborted)setPhase('review');return true;
  }
  async function apply(){setBusy(true);const next=[...results];for(let i=0;i<next.length;i++){const row=next[i];if(!row.proposal||!row.fields.length||row.changeId)continue;try{const response=await api<{paper:Paper;changeId:string}>(`/papers/${row.paper.id}/metadata/apply`,{method:'POST',body:JSON.stringify({proposalId:row.proposal.proposalId,fields:row.fields})});onUpdated(response.paper);next[i]={...row,changeId:response.changeId,error:undefined};}catch(error){next[i]={...row,error:(error as Error).message};}setResults([...next]);}setBusy(false);}
  async function undo(index:number){setBusy(true);const row=results[index];try{const response=await api<{paper:Paper}>(`/papers/${row.paper.id}/metadata/undo`,{method:'POST',body:JSON.stringify({changeId:row.changeId})});onUpdated(response.paper);setResults(old=>old.map((r,i)=>i===index?{...r,changeId:undefined,proposal:undefined,fields:[],error:undefined}:r));}catch(error){setResults(old=>old.map((r,i)=>i===index?{...r,error:(error as Error).message}:r));}setBusy(false);}
- function close(){abort.current.abort();onClose();}
+ function close(){abort.current?.abort();onClose();}
  if(phase==='confirm')return <InteractiveGenerationConfirm settings={settings} kind="metadata" paperCount={papers.length} onCancel={close} onConfirm={extract}/>;
  return <dialog ref={dialog} className="metadata-repair" aria-label={t('核对论文信息','Review paper metadata')} onCancel={e=>{e.preventDefault();if(!busy)close();}}>
   <header><div><h2>{t('核对论文信息','Review paper metadata')}</h2><p>{t('作者、机构与论文原始摘要','Authors, affiliations and the original abstract')}</p></div><button className="soft-button" disabled={busy} onClick={close}>{phase==='extract'?t('停止','Stop'):t('关闭','Close')}</button></header>

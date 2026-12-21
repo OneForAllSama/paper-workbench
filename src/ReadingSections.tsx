@@ -120,7 +120,7 @@ export default function ReadingSections({ active, paperId, readingId, contextKey
   async function copyCurrent() {
     const link = readingSectionUrl(location.href, paperId, readingId, current);
     try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 1800); }
-    catch { history.replaceState({}, '', link); onError(t('无法复制章节链接，请复制浏览器地址。', 'Unable to copy the section link. Copy the browser address instead.')); }
+    catch { history.replaceState(history.state, '', link); onError(t('无法复制章节链接，请复制浏览器地址。', 'Unable to copy the section link. Copy the browser address instead.')); }
   }
   if (!sections.length) return null;
   const minDepth = Math.min(...sections.map(section => section.depth));

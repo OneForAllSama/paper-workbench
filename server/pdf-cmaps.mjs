@@ -4,6 +4,8 @@ import path from 'node:path';
 
 const root = path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 export const cMapUrl = path.join(root, 'cmaps/');
+export const standardFontDataUrl = path.join(root, 'standard_fonts/');
+export const wasmUrl = path.join(root, 'wasm/');
 
 // The bundled pdf-parse 1.x reader requires a factory instead of a CMap URL.
 export class LocalCMapReader {

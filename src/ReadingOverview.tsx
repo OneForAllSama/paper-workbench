@@ -139,12 +139,17 @@ export default function ReadingOverview({
   onAskSelection: (text: string, label: string, question?: string, source?: {sourceScope:'reading'|'abstract';readingId?:string}) => Promise<boolean>;
 }) {
   const versions = readingVersions(paper);
+  const versionNumber = (id: string) => {
+    const idx = versions.findIndex((item) => item.id === id);
+    return idx >= 0 ? versions.length - idx : 1;
+  };
   const proseRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const toolbar = toolbarRef.current;
     if (!toolbar) return;
+    let listening = false;
     const position = () => {
       const bounds = toolbar.getBoundingClientRect(), viewport = window.visualViewport?.height || innerHeight;
       toolbar.querySelectorAll<HTMLDetailsElement>(":scope > details[open]").forEach(details => {
@@ -156,15 +161,35 @@ export default function ReadingOverview({
         body.style.setProperty("--reading-popover-height", `${Math.max(120, Math.min(640, useAbove ? above : below))}px`);
       });
     };
+    const syncListeners = () => {
+      const hasOpen = toolbar.querySelector(":scope > details[open]") !== null;
+      if (hasOpen && !listening) {
+        listening = true;
+        window.addEventListener("resize", position);
+        window.addEventListener("scroll", position, true);
+      } else if (!hasOpen && listening) {
+        listening = false;
+        window.removeEventListener("resize", position);
+        window.removeEventListener("scroll", position, true);
+      }
+    };
     const toggle = (event: Event) => {
       const opened = event.target;
-      if (!(opened instanceof HTMLDetailsElement) || opened.parentElement !== toolbar || !opened.open) return;
-      toolbar.querySelectorAll<HTMLDetailsElement>(":scope > details[open]").forEach(item => { if (item !== opened) item.open = false; });
-      position();
+      if (!(opened instanceof HTMLDetailsElement) || opened.parentElement !== toolbar) return;
+      if (opened.open) {
+        toolbar.querySelectorAll<HTMLDetailsElement>(":scope > details[open]").forEach(item => { if (item !== opened) item.open = false; });
+        position();
+      }
+      syncListeners();
     };
     toolbar.addEventListener("toggle", toggle, true);
-    window.addEventListener("resize", position); window.addEventListener("scroll", position, true);
-    return () => { toolbar.removeEventListener("toggle", toggle, true); window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
+    return () => {
+      toolbar.removeEventListener("toggle", toggle, true);
+      if (listening) {
+        window.removeEventListener("resize", position);
+        window.removeEventListener("scroll", position, true);
+      }
+    };
   }, []);
   useEffect(() => {
     const outside = (event: PointerEvent) => { if (detailsRef.current?.open && !detailsRef.current.contains(event.target as Node)) detailsRef.current.open = false; };
@@ -592,8 +617,8 @@ export default function ReadingOverview({
       const link=document.createElement("a");
       const url=URL.createObjectURL(new Blob([result.html],{type:"text/html;charset=utf-8"}));
       link.href=url;link.download=result.filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-      if(result.warnings.length) setError(result.warnings.join(" "));
-    } catch(e) { setError((e as Error).message); } finally { setExporting(false); }
+      if(mounted.current && result.warnings.length) setError(result.warnings.join(" "));
+    } catch(e) { if (mounted.current) setError((e as Error).message); } finally { if (mounted.current) setExporting(false); }
   }
   function prepareAgent() {
     const instruction = buildAgentReadingTask({
@@ -611,7 +636,7 @@ export default function ReadingOverview({
       <div className="reading-overview-heading">
         <h2><Sparkles size={18} />{t("阅读解读", "Reading overview")}</h2>
         {version && <label className="reading-version-compact" title={`${t("解读版本", "Reading version")} · ${source}`}>
-          <span aria-hidden="true">v{versions.length - versions.findIndex(item => item.id === version.id)} <ChevronDown size={12}/></span>
+          <span aria-hidden="true">v{versionNumber(version.id)} <ChevronDown size={12}/></span>
           <select aria-label={t("解读版本", "Reading version")} value={version.id} onChange={event => void choose(event.target.value)} disabled={generating || choosing}>
             {versions.map((item, i) => <option key={item.id} value={item.id}>{`v${versions.length - i} · ${["Summary", "Reading report", "Quick overview", "Deep reading", "Critical review"].includes(item.title || "") ? styleLabel(item.style) : item.title || styleLabel(item.style)} · ${item.language || "en"} · ${new Date(item.createdAt).toLocaleDateString(language)} · ${item.source?.agent || item.source?.model || t("模型", "Model")}`}</option>)}
           </select>
@@ -804,7 +829,7 @@ export default function ReadingOverview({
       )}
       {version ? (
         <>
-          {subscriptionInteractive&&!subscriptionInteractive.dismissed&&<ReadingInteractiveBridge key={subscriptionInteractive.agentTaskId} task={subscriptionInteractive.task} target={`${t('固定原版','Fixed original')} v${versions.length-versions.findIndex(item=>item.id===subscriptionInteractive.sourceReadingId)} · ${version.language||'en'}`} resultReady={!!subscriptionInteractive.resultId&&versions.some(item=>item.id===subscriptionInteractive.resultId&&matchesInteractiveTask(item,subscriptionInteractive))} opening={choosing} stale={!!subscriptionInteractive.stale} onRefresh={()=>refreshSubscriptionInteractive(subscriptionInteractive)} onOpen={()=>openSubscriptionInteractive(subscriptionInteractive)} onClose={()=>setInteractiveTasks(tasks=>({...tasks,[interactiveTaskKey]:{...tasks[interactiveTaskKey],dismissed:true}}))} onNewTask={()=>void prepareSubscriptionInteractive(true)}/>}
+          {subscriptionInteractive&&!subscriptionInteractive.dismissed&&<ReadingInteractiveBridge key={subscriptionInteractive.agentTaskId} task={subscriptionInteractive.task} target={`${t('固定原版','Fixed original')} v${versionNumber(subscriptionInteractive.sourceReadingId)} · ${version.language||'en'}`} resultReady={!!subscriptionInteractive.resultId&&versions.some(item=>item.id===subscriptionInteractive.resultId&&matchesInteractiveTask(item,subscriptionInteractive))} opening={choosing} stale={!!subscriptionInteractive.stale} onRefresh={()=>refreshSubscriptionInteractive(subscriptionInteractive)} onOpen={()=>openSubscriptionInteractive(subscriptionInteractive)} onClose={()=>setInteractiveTasks(tasks=>({...tasks,[interactiveTaskKey]:{...tasks[interactiveTaskKey],dismissed:true}}))} onNewTask={()=>void prepareSubscriptionInteractive(true)}/>}
           {version.interactiveGenerationError && <div className="reading-inline-error" role="status"><span>{t("文章已保存，互动版暂未完成。可以只重试互动转换，无需重新研读。", "The article was saved, but the interactive version did not finish. Retry just the conversion without regenerating the reading.")}</span></div>}
           {needsTranslation && (
             <div className="translation-missing">
@@ -834,7 +859,7 @@ export default function ReadingOverview({
           )}
           {needsInteractiveTranslation && <div className="translation-missing" role="status"><span>{t("文章译文已保存，互动卡片尚未完成翻译；当前显示文章译文。", "The article translation is saved. Interactive cards are not yet translated; showing the article.")}</span><button className="text-button" disabled={translating} onClick={() => translate(true)}>{translating ? t("正在翻译互动卡片…", "Translating interactive cards…") : modelReady?t("仅重试互动翻译", "Retry interactive translation"):t('用订阅翻译互动卡片','Translate cards with a subscription')}</button>{modelReady&&<button className="text-button" onClick={()=>prepareSubscriptionTranslation('interactive')}><Code2 size={13}/>{t('用 Codex / Claude','Use Codex / Claude')}</button>}</div>}
           {needsCaptionTranslation && !needsTranslation && !needsInteractiveTranslation && <div className="reading-presentation-actions">{translated?.captionTranslationError && !translating && <span className="muted-label" role="status">{t("图注翻译未完成。", "Caption translation is unfinished.")}</span>}<button className="text-button" disabled={translating} onClick={() => translate()} title={translated?.captionTranslationError || t("复用当前解读，只补译图注；图内文字保留原样。", "Reuse this reading and translate missing captions; text inside figures stays unchanged.")}>{translating ? t("正在翻译图注…", "Translating figure captions…") : !modelReady?t('用订阅补译图注','Translate captions with a subscription'):translated?.captionTranslationError || translationJob?.status === "error" ? t("重试图注翻译", "Retry caption translation") : t("补译图注", "Translate figure captions")}</button>{modelReady&&<button className="text-button" onClick={()=>prepareSubscriptionTranslation('captions')}><Code2 size={13}/>{t('用 Codex / Claude','Use Codex / Claude')}</button>}</div>}
-          {subscriptionTranslation&&<ReadingTranslationBridge key={subscriptionTranslation.task} task={subscriptionTranslation.task} target={`${t('固定版本','Fixed version')} v${versions.length-versions.findIndex(item=>item.id===subscriptionTranslation.readingId)} · ${subscriptionTranslation.language.startsWith('zh')?'中文':'English'} · ${subscriptionTranslation.mode==='captions'?t('图注','Captions'):subscriptionTranslation.mode==='interactive'?t('互动卡片','Interactive cards'):t('正文与图注','Article and captions')}`} ready={!!translated&&!translated.stale&&(subscriptionTranslation.mode==='interactive'?!!interactive:subscriptionTranslation.mode==='captions'?!needsCaptionTranslation:!needsInteractiveTranslation&&!needsCaptionTranslation)} onRefresh={()=>refreshSubscriptionTranslation(subscriptionTranslation)} onClose={()=>setTranslationTasks(current=>{const next={...current};delete next[translationTaskKey];return next;})}/>}
+          {subscriptionTranslation&&<ReadingTranslationBridge key={subscriptionTranslation.task} task={subscriptionTranslation.task} target={`${t('固定版本','Fixed version')} v${versionNumber(subscriptionTranslation.readingId)} · ${subscriptionTranslation.language.startsWith('zh')?'中文':'English'} · ${subscriptionTranslation.mode==='captions'?t('图注','Captions'):subscriptionTranslation.mode==='interactive'?t('互动卡片','Interactive cards'):t('正文与图注','Article and captions')}`} ready={!!translated&&!translated.stale&&(subscriptionTranslation.mode==='interactive'?!!interactive:subscriptionTranslation.mode==='captions'?!needsCaptionTranslation:!needsInteractiveTranslation&&!needsCaptionTranslation)} onRefresh={()=>refreshSubscriptionTranslation(subscriptionTranslation)} onClose={()=>setTranslationTasks(current=>{const next={...current};delete next[translationTaskKey];return next;})}/>}
           {(needsTranslation || needsInteractiveTranslation || needsCaptionTranslation) && translationJob?.status === "error" && <div className="reading-inline-error" role="alert"><span>{needsInteractiveTranslation ? t("互动翻译失败：", "Interactive translation failed: ") : needsCaptionTranslation && !needsTranslation ? t("图注翻译失败：", "Caption translation failed: ") : t("当前版本翻译失败：", "Translation failed for this version: ")}{translationJob.error}</span></div>}
           {needsInteractiveTranslation && translated?.interactiveTranslationError && translationJob?.status !== "error" && !translating && <p className="muted-label">{translated.interactiveTranslationError}</p>}
           {sectionIntent && (!sectionVersionAvailable || !sectionExists) && !sectionNoticeDismissed && <div className="reading-section-notice" role="status"><span>{!sectionVersionAvailable ? t("链接指向的解读版本不存在，当前显示已有版本。", "The linked reading version is unavailable; showing an existing version.") : t("链接指向的章节不存在，请从目录选择。", "The linked section is unavailable. Choose one from the contents.")}</span><button className="icon-button" aria-label={t("关闭章节提示", "Dismiss section notice")} onClick={() => setSectionNoticeDismissed(true)}><X size={13}/></button></div>}

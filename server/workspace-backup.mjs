@@ -12,6 +12,7 @@ import {validateRasterImage} from './vision.mjs';
 import {validateAnnotation} from './annotations.mjs';
 import {validateInteractive} from './interactive.mjs';
 import {assertUniqueJsonKeys} from './json.mjs';
+import {validateLanguage} from './models.mjs';
 
 const zip=promisify(gzip),unzip=promisify(gunzip);
 export const BACKUP_FORMAT='paper-workbench-library';
@@ -27,8 +28,11 @@ const fail=(message,status=400)=>{throw new ApiError(message,status);};
 const error=(zh,en)=>`${zh} / ${en}`;
 function sourceUrl(value){
  if(typeof value!=='string')return undefined;
- try{const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)return undefined;
-  if(['localhost','[::1]'].includes(u.hostname)||/\.(?:local|internal|localhost)$/.test(u.hostname)||(net.isIP(u.hostname)&&!isPublicAddress(u.hostname)))return undefined;
+ try{const u=new URL(value);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)return undefined;
+  const host=u.hostname.replace(/^\[|\]$/g,'').replace(/\.+$/,'').toLowerCase();
+  if(['localhost','::1'].includes(host)||/\.(?:local|internal|localhost)$/.test(host)||(net.isIP(host)&&!isPublicAddress(host)))return undefined;
+  if([...u.searchParams.keys()].some(key=>/token|api.?key|secret|auth|signature|session|credential|password|^sig$/i.test(key)))return undefined;
+  u.hash='';
   return u.href;
  }catch{return undefined;}
 }
@@ -59,7 +63,7 @@ function records(value,name){
 function validateReading(value,paper){
  if(!object(value)||typeof value.markdown!=='string')fail('Invalid reading content.');
  if(value.figures!==undefined)validateFigures(value.figures,paper);
- if(value.interactive!==undefined)validateInteractive(value.interactive,{pageCount:paper.pageCount,figures:value.figures||paper.figures||[]});
+ if(value.interactive!==undefined)validateInteractive(value.interactive,{pageCount:paper.pages?.length ?? paper.pageCount,figures:value.figures||paper.figures||[]});
  if(value.stages!==undefined&&(!Array.isArray(value.stages)||value.stages.some(s=>!object(s)||typeof s.role!=='string'||typeof s.content!=='string')))fail('Invalid reading stages.');
  if(value.translations!==undefined){if(!object(value.translations))fail('Invalid reading translations.');for(const translation of Object.values(value.translations))validateReading(translation,paper);}
 }
@@ -79,7 +83,7 @@ function validateData(data){
  for(const p of data.papers){
   if(!text(p.title)||(p.abstract!==undefined&&!text(p.abstract))||!text(p.text)||!Array.isArray(p.authors)||p.authors.some(v=>!text(v))||!Array.isArray(p.tags)||p.tags.some(v=>!text(v)))fail('Invalid paper metadata.');
   if(p.pages!==undefined&&(!Array.isArray(p.pages)||p.pages.some(v=>!object(v)||!Number.isInteger(v.number)||v.number<1||!text(v.text))||new Set(p.pages.map(v=>v.number)).size!==p.pages.length))fail('Invalid paper pages.');
-  if(p.readingVersions!==undefined){records(p.readingVersions,'reading versions');for(const v of p.readingVersions){if(!text(v.markdown)||(v.language!==undefined&&!['zh-CN','zh','en'].includes(v.language)))fail('Invalid reading version.');}if(p.activeReadingId&&!p.readingVersions.some(v=>v.id===p.activeReadingId))fail('Unknown active reading version.');}
+  if(p.readingVersions!==undefined){records(p.readingVersions,'reading versions');for(const v of p.readingVersions){if(!text(v.markdown))fail('Invalid reading version.');if(v.language!==undefined){try{validateLanguage(v.language);}catch{fail('Invalid reading version.');}}}if(p.activeReadingId&&!p.readingVersions.some(v=>v.id===p.activeReadingId))fail('Unknown active reading version.');}
   if(p.figures!==undefined)validateFigures(p.figures,p);
   for(const key of ['summary','report'])if(p[key]!=null)validateReading(p[key],p);
   for(const key of ['readingVersions','summaryHistory','reportHistory'])if(p[key]!==undefined){if(!Array.isArray(p[key]))fail('Invalid reading history.');for(const v of p[key])validateReading(v,p);}
@@ -139,19 +143,27 @@ export async function parseWorkspaceBackup(buffer){
   const content=Buffer.from(f.data,'base64');if(content.toString('base64')!==f.data||content.length!==f.bytes||sha(content)!==f.sha256||content.length===0||content.length>(f.mimeType==='application/pdf'?25:4)*1024*1024)fail(error('备份文件校验失败','Backup file integrity check failed.'));
   bytes+=content.length;if(bytes>MAX_FILES)fail('Backup assets exceed 75 MiB.',413);
   if(f.mimeType==='application/pdf'){if(!content.subarray(0,1024).includes(Buffer.from('%PDF-')))fail('Invalid PDF asset.');}else validateRasterImage({mimeType:f.mimeType,data:f.data});
-  files.set(f.id,{...f,buffer:content});
+  files.set(f.id,{id:f.id,sha256:f.sha256,mimeType:f.mimeType,bytes:f.bytes,buffer:content});
  }
+ bundle.files=bundle.files.map(({data:_data,...meta})=>meta);
  const used=new Set();for(const p of bundle.data.papers)if(p.pdfAsset){if(files.get(p.pdfAsset)?.mimeType!=='application/pdf')fail('Missing PDF asset.');used.add(p.pdfAsset);}
  for(const m of bundle.data.chats)for(const image of m.images||[]){const f=files.get(image.asset);if(!f||f.mimeType!==image.mimeType||image.id!==f.sha256)fail('Missing chat image asset.');used.add(image.asset);}
  if(used.size!==files.size)fail('Unreferenced backup assets are not allowed.');
  return {bundle,files,summary:summary(bundle),digest:sha(buffer)};
 }
-function remapTree(value,map){
- if(Array.isArray(value))return value.map(v=>remapTree(v,map));
- if(object(value))return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,remapTree(v,map)]));
+const REMAPPED_ID_KEYS=new Set(['id','paperId','conversationId','parentId','activeReadingId','readingId','derivedFromReadingId','messageId']);
+function remapUrls(value,map){
+ return value.replace(/([?&]paper=)([^&#\s)"']+)|\/api\/papers\/([^/\s)"']+)/g,(match,prefix,query,paper)=>{let old;try{old=decodeURIComponent(query||paper);}catch{return match;}return map.has(old)?query?prefix+encodeURIComponent(map.get(old)):'/api/papers/'+encodeURIComponent(map.get(old)):match;});
+}
+function remapTree(value,map,key){
+ if(Array.isArray(value)){
+  if(key==='paperIds')return value.map(v=>typeof v==='string'&&map.has(v)?map.get(v):v);
+  return value.map(v=>remapTree(v,map));
+ }
+ if(object(value))return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,remapTree(v,map,k)]));
  if(typeof value==='string'){
-  if(map.has(value))return map.get(value);
-  return value.replace(/([?&]paper=)([^&#\s)"']+)|\/api\/papers\/([^/\s)"']+)/g,(match,prefix,query,paper)=>{let old;try{old=decodeURIComponent(query||paper);}catch{return match;}return map.has(old)?query?prefix+encodeURIComponent(map.get(old)):'/api/papers/'+encodeURIComponent(map.get(old)):match;});
+  if(key&&REMAPPED_ID_KEYS.has(key)&&map.has(value))return map.get(value);
+  return remapUrls(value,map);
  }
  return value;
 }
@@ -166,7 +178,7 @@ export async function restoreWorkspaceBackup(store,parsed){
  if((await lstat(parent)).isSymbolicLink()||(await realpath(parent))!==path.join(await realpath(store.directory),'restored'))fail('Unsafe restore directory.');
  await mkdir(folder,{mode:0o700});
  try{
-  for(const p of data.papers)if(p.pdfAsset){const f=parsed.files.get(p.pdfAsset);await writeFile(path.join(folder,f.sha256+'.pdf'),f.buffer,{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e;});p.filePath=path.relative(store.directory,path.join(folder,f.sha256+'.pdf'));delete p.pdfAsset;}
+  for(const p of data.papers)if(p.pdfAsset){const f=parsed.files.get(p.pdfAsset);const pdfName=`${p.id}.pdf`;await writeFile(path.join(folder,pdfName),f.buffer,{flag:'wx',mode:0o600}).catch(e=>{if(e.code!=='EEXIST')throw e;});p.filePath=path.relative(store.directory,path.join(folder,pdfName));delete p.pdfAsset;}
   for(const m of data.chats)for(const image of m.images||[]){const f=parsed.files.get(image.asset);const dir=path.join(store.directory,'chat-images');await mkdir(dir,{recursive:true,mode:0o700});if((await lstat(dir)).isSymbolicLink()||(await realpath(dir))!==path.join(await realpath(store.directory),'chat-images'))fail('Unsafe attachment directory.');const target=chatImagePath(store.directory,image);try{await writeFile(target,f.buffer,{flag:'wx',mode:0o600});}catch(e){if(e.code!=='EEXIST')throw e;if((await lstat(target)).isSymbolicLink()||sha(await readFile(target))!==f.sha256)fail('Existing image file failed verification.');}image.url=`/api/chat-images/${image.id}`;delete image.asset;}
   // Stage all I/O before touching memory. Merge with the latest state, not the
   // state at preview time; existing papers/settings remain the same objects.

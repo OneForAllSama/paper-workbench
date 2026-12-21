@@ -60,6 +60,7 @@ export default function VisionTools({
   const [stage, setStage] = useState<"crop" | "analyze">("crop");
   const controller = useRef<AbortController | null>(null);
   const request = useRef(0);
+  const evidenceRequest = useRef(0);
   const selected =
     figures.find((figure) => figure.id === selectedId) || figures[0];
   const profile = settings.profiles?.find(
@@ -99,8 +100,10 @@ export default function VisionTools({
   }, [compact]);
   useEffect(() => {
     request.current += 1;
+    evidenceRequest.current += 1;
     controller.current?.abort();
     setBusy(false);
+    setChangingEvidence("");
     setExpanded(false);
     setError("");
     setFocus("");
@@ -109,6 +112,7 @@ export default function VisionTools({
     setOpenResults(new Set());
     return () => {
       request.current += 1;
+      evidenceRequest.current += 1;
       controller.current?.abort();
     };
   }, [paper.id]);
@@ -162,14 +166,14 @@ export default function VisionTools({
     if (changingEvidence) return;
     if (item.excluded && (item.stale || latestByFigure.get(item.figureId) !== item.id)) return;
     setChangingEvidence(item.id); setError("");
-    const revision = request.current;
+    const revision = ++evidenceRequest.current;
     try {
       const result = await api<{paper: Paper}>(`/papers/${encodeURIComponent(paper.id)}/visual-evidence/${encodeURIComponent(item.id)}`, {
         method: "PATCH", body: JSON.stringify({excluded: !item.excluded}),
       });
-      if (request.current === revision) onUpdated(result.paper);
-    } catch (reason) { if (request.current === revision) setError((reason as Error).message); }
-    finally { setChangingEvidence(""); }
+      if (evidenceRequest.current === revision) onUpdated(result.paper);
+    } catch (reason) { if (evidenceRequest.current === revision) setError((reason as Error).message); }
+    finally { if (evidenceRequest.current === revision) setChangingEvidence(""); }
   }
   return (
     <details ref={detailsRef} className={`vision-tools ${compact ? 'is-compact' : ''}`} key={paper.id} onToggle={event => setExpanded(event.currentTarget.open)} onKeyDown={event => {

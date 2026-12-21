@@ -4,8 +4,10 @@ import { ApiError } from "./network.mjs";
 export function assertUniqueJsonKeys(source) {
   try { JSON.parse(source); } catch { throw new ApiError("Invalid JSON."); }
   const stack = [];
-  const tokens = source.match(/"(?:\\.|[^"\\])*"|[{}\[\]:,]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g) || [];
-  for (const token of tokens) {
+  const pattern = /"(?:\\.|[^"\\])*"|[{}\[\]:,]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const token = match[0];
     const current = stack.at(-1);
     if (token === "{") stack.push({ object: true, key: true, keys: new Set() });
     else if (token === "[") stack.push({ object: false });

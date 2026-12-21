@@ -138,7 +138,7 @@ a svg {
   align-items: center;
   flex-direction: column;
   padding: 16px 8px 12px;
-  z-index: 25;
+  z-index: 35;
 }
 .brand {
   font-family: Georgia, serif;
@@ -1436,7 +1436,7 @@ a svg {
   inset: 0;
   background: #1c151b48;
   backdrop-filter: blur(4px);
-  z-index: 100;
+  z-index: 300;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1690,7 +1690,7 @@ a svg {
   bottom: 25px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 200;
+  z-index: 400;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -2768,7 +2768,168 @@ a svg {
   margin-top: 12px;
 }
 .settings-drawer {
-  width: 460px;
+  width: 480px;
+}
+.settings-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 10px;
+}
+.settings-inline-row > div {
+  min-width: 0;
+}
+.model-discovery-box {
+  margin: 14px 0 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--subtle);
+}
+.model-discovery-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.model-discovery-header strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.discover-models-button {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 11px;
+}
+.selected-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  font-size: 11px;
+  max-width: 100%;
+}
+.model-chip.is-default {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
+.model-chip-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 4px 10px;
+  font-size: 11px;
+  min-width: 0;
+}
+.model-chip-select span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.model-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px 4px 2px;
+  color: var(--muted);
+}
+.model-chip-remove:hover {
+  color: var(--text);
+}
+.discovered-models-panel {
+  margin: 10px 0 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.discovered-models-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--secondary);
+  margin-bottom: 8px;
+}
+.discovered-models-search {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px !important;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--subtle);
+  color: var(--muted);
+}
+.discovered-models-search input {
+  border: 0 !important;
+  background: transparent !important;
+  margin: 0 !important;
+  padding: 2px !important;
+  min-height: 24px;
+  font-size: 12px;
+}
+.discovered-models-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.discovered-model-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--subtle);
+  color: var(--text);
+  font-size: 11px;
+  max-width: 100%;
+}
+.discovered-model-option span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.discovered-model-option:hover,
+.discovered-model-option.is-chosen {
+  border-color: var(--accent);
+  background: var(--tint);
+  color: var(--accent);
+}
+.settings-section-fold {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.settings-section-fold > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--secondary);
+  list-style: none;
+  padding: 4px 0;
+}
+.settings-section-fold > summary::-webkit-details-marker {
+  display: none;
 }
 .paper-layout.reader-wide {
   grid-template-columns: minmax(0, 1fr);

@@ -38,6 +38,7 @@ export default function NotebookPanel({
   loading,
   onClose,
   onViewSource,
+  onJumpPage,
   onSelect,
   onCreate,
   onUpdate,
@@ -53,6 +54,7 @@ export default function NotebookPanel({
   loading?: boolean;
   onClose: () => void;
   onViewSource?: () => void;
+  onJumpPage?: (page: number) => void;
   onSelect: (entry: Annotation, locate?: boolean, page?: number) => void;
   onCreate: (entry: AnnotationDraft) => Promise<Annotation | void>;
   onUpdate: (id: string, patch: Partial<Annotation>) => Promise<void>;
@@ -103,8 +105,10 @@ export default function NotebookPanel({
     if (entry) {
       restoringSelection.current = entry.id;
       onSelect(entry, false);
-      setPendingSelection(undefined);
+    } else {
+      setEditing(false);
     }
+    setPendingSelection(undefined);
   }, [pendingSelection, selectedId, annotations, loading, onSelect]);
   useEffect(() => {
     if (!pendingSelection) writeNotebookView(paperId, {selectedId, editing, preview});
@@ -436,7 +440,7 @@ export default function NotebookPanel({
               <button aria-pressed={preview} onClick={()=>setPreview(true)}>{t("预览", "Preview")}</button>
             </div>
             }
-            {preview || demo ? <div className="prose notebook-preview"><Mark onPage={(number)=>selected && onSelect(selected, true, number)}>{draft.body || t("还没有笔记内容。", "No note content yet.")}</Mark></div> : <label>
+            {preview || demo ? <div className="prose notebook-preview"><Mark onPage={(number)=>onJumpPage ? onJumpPage(number) : (selected && onSelect(selected, true, number))}>{draft.body || t("还没有笔记内容。", "No note content yet.")}</Mark></div> : <label>
               {t("你的笔记", "Your note")}
               <textarea
                 aria-label={t("笔记内容", "Note content")}

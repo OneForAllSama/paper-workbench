@@ -280,7 +280,8 @@ export class Ingestor {
     const identifier = arxivId(input);
     if (identifier) return this.importArxiv(identifier);
     const result = await this.download(url.href);
-    if (result.buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
+    const explicitHtml = Boolean(result.contentType && /text\/html|application\/xhtml/i.test(result.contentType));
+    if (!explicitHtml && result.buffer.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
       const paper = await this.upload(
         result.buffer,
         path.basename(new URL(result.url || url.href).pathname) || "paper.pdf",
@@ -384,8 +385,9 @@ export class Ingestor {
         title,
         abstract,
         authors: $('meta[name="citation_author"]')
-          .map((_, el) => $(el).attr("content"))
-          .get(),
+          .map((_, el) => clean($(el).attr("content")))
+          .get()
+          .filter(Boolean),
         institutions: institutionMetadata($),
         tags: [],
         arxivId: identifier,

@@ -51,6 +51,8 @@ export function acquire(url: string) {
       useSystemFonts: true,
       cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
       cMapPacked: true,
+      standardFontDataUrl: `${window.location.origin}/api/pdf-standard-fonts/`,
+      wasmUrl: `${window.location.origin}/api/pdf-wasm/`,
     });
     entry = { task, document: task.promise, users: 0 };
     documents.set(url, entry);
@@ -103,9 +105,9 @@ export default function PdfFigure({
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const resize = new ResizeObserver(() =>
-      setWidth(Math.max(1, element.clientWidth)),
-    );
+    const resize = new ResizeObserver(() => {
+      if (element.clientWidth > 0) setWidth(element.clientWidth);
+    });
     resize.observe(element);
     const observer = new IntersectionObserver(
       (entries) => {
@@ -205,7 +207,16 @@ export default function PdfFigure({
       }
       element.replaceChildren();
     };
-  }, [url, page, x, y, cropWidth, cropHeight, nearby, width, retry, caption, locale]);
+  }, [url, page, x, y, cropWidth, cropHeight, nearby, width, retry]);
+  useEffect(() => {
+    const canvas = canvasHost.current?.querySelector("canvas");
+    if (canvas) {
+      canvas.setAttribute(
+        "aria-label",
+        caption || t(`论文第 ${page} 页${crop ? "图表" : "预览"}`, `${crop ? "Figure" : "Preview"} on page ${page}`),
+      );
+    }
+  }, [caption, locale, page, crop]);
   return (
     <figure
       className={`pdf-source-figure ${crop ? "is-crop" : "is-page-preview"}`}

@@ -10,7 +10,11 @@ import './selection-agent.css';
 export default function AgentSelectionBridge({ binding, primary = false, onResult }: {
   binding: SelectionTaskBinding; primary?: boolean; onResult: (activity: Activity) => void;
 }) {
-  const [task] = useState(() => prepareSelectionAgentTask(binding, sessionStorage));
+  const [task] = useState(() => {
+    let storage: Storage | undefined;
+    try { storage = window.sessionStorage; } catch { storage = undefined; }
+    return prepareSelectionAgentTask(binding, storage);
+  });
   const [expanded, setExpanded] = useState(primary), [manual, setManual] = useState(false);
   const [copied, setCopied] = useState(false), [busy, setBusy] = useState(false), [status, setStatus] = useState(''), [error, setError] = useState('');
   const alive = useRef(true), pending = useRef(false);

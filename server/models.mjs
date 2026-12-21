@@ -121,6 +121,8 @@ function validateProfile(input, current) {
       "messages",
       "system",
       "stream",
+      "stream_options",
+      "n",
       "tools",
       "tool_choice",
       "functions",
@@ -314,6 +316,130 @@ export function canUseModel(settings) {
   return Boolean(settings.apiKey) || isLocalEndpoint(settings);
 }
 
+export async function listProviderModels(
+  input = {},
+  current = defaultSettings,
+  { fetchImpl = modelFetch } = {},
+) {
+  const normalized = normalizeProfiles(current);
+  let entry = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  if (Array.isArray(entry.profiles) && entry.profiles.length) {
+    entry =
+      entry.profiles.find((profile) => profile && profile.id === entry.activeProfileId) ||
+      entry.profiles[0] ||
+      {};
+  }
+  const prior =
+    [...normalized.profiles, ...normalized.disabledProfiles].find(
+      (profile) => profile.id === entry.id,
+    ) ||
+    normalized.profiles.find((profile) => profile.id === normalized.activeProfileId) ||
+    normalized.profiles[0] ||
+    defaultSettings;
+  const provider = "provider" in entry ? entry.provider : prior.provider;
+  if (!["openai", "anthropic"].includes(provider))
+    throw new ApiError("Provider must be openai or anthropic.");
+  const rawBaseUrl = "baseUrl" in entry ? entry.baseUrl : prior.baseUrl;
+  let url;
+  try {
+    url = new URL(rawBaseUrl);
+  } catch {
+    throw new ApiError("Enter a valid model API base URL.");
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local))
+    throw new ApiError(
+      "Model APIs require HTTPS, except local inference on localhost.",
+    );
+  if (url.username || url.password || url.search || url.hash)
+    throw new ApiError(
+      "Model API base URL cannot include credentials, a query, or a fragment.",
+    );
+  const base = url.href.replace(/\/$/, "");
+  let priorOrigin = "";
+  try {
+    priorOrigin = new URL(prior.baseUrl).origin;
+  } catch {
+    priorOrigin = "";
+  }
+  const sameDestination = provider === prior.provider && url.origin === priorOrigin;
+  let apiKey = "";
+  if (entry.clearApiKey === true) apiKey = "";
+  else if (typeof entry.apiKey === "string" && entry.apiKey.trim()) {
+    if (entry.apiKey.length > 8192 || /[\r\n]/.test(entry.apiKey))
+      throw new ApiError("Invalid API key.");
+    apiKey = entry.apiKey.trim();
+  } else if (sameDestination) {
+    apiKey = prior.apiKey || "";
+  }
+  if (!canUseModel({ baseUrl: base, apiKey }))
+    throw new ApiError("Configure an API key in model settings first.", 400);
+  const anthropic = provider === "anthropic";
+  const endpoint = anthropic
+    ? `${base}${base.endsWith("/v1") ? "" : "/v1"}/models?limit=100`
+    : `${base}/models`;
+  const headers = {};
+  if (anthropic) {
+    headers["x-api-key"] = apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  } else if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  let response;
+  try {
+    response = await fetchImpl(endpoint, {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(20000),
+      redirect: "error",
+    });
+  } catch (error) {
+    throw new ApiError(
+      error.name === "TimeoutError" || error.name === "AbortError"
+        ? "Model list request timed out. Check your network and base URL."
+        : "Could not connect to the configured model API. Verify its base URL and network access.",
+      502,
+    );
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    if (response.ok)
+      throw new ApiError("The model API returned invalid JSON when listing models.", 502);
+  }
+  if (!response.ok) {
+    throw new ApiError(
+      `Model API returned HTTP ${response.status}. ${response.status === 401 || response.status === 403 ? "Check the API key and model access." : response.status === 404 ? "This endpoint does not expose a /models list; enter a model ID manually." : response.status === 429 ? "Rate limit or quota exceeded; retry later." : "Verify the base URL and API compatibility."}`,
+      502,
+    );
+  }
+  const rawList = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.models)
+        ? data.models
+        : [];
+  const models = [
+    ...new Set(
+      rawList
+        .map((item) =>
+          typeof item === "string"
+            ? item
+            : typeof item?.id === "string"
+              ? item.id
+              : typeof item?.name === "string"
+                ? item.name
+                : "",
+        )
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && id.length <= 200),
+    ),
+  ];
+  return { models: models.slice(0, 200), total: models.length };
+}
+
 export async function callModel(
   settings,
   messages,
@@ -347,19 +473,46 @@ export async function callModel(
         : { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}`, detail: "high" } }),
     ];
   }
+  const anthropicMessages = (items) => {
+    const merged = [];
+    for (const item of items) {
+      if (item.role === "system") continue;
+      const last = merged.at(-1);
+      if (last && last.role === "user" && item.role === "user") {
+        const toParts = (c) =>
+          Array.isArray(c) ? c : [{ type: "text", text: String(c ?? "") }];
+        last.content = [...toParts(last.content), ...toParts(item.content)];
+      } else {
+        merged.push({ ...item });
+      }
+    }
+    return merged;
+  };
+  const useMaxCompletionTokens =
+    !anthropic &&
+    !responses &&
+    officialOpenAI &&
+    /^(?:o[134](?:[.-]|$)|gpt-5(?:[.-]|$))/i.test(settings.model);
+  const anthropicSystem = system
+    ? system.length >= 2048
+      ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }]
+      : system
+    : undefined;
   const body = anthropic
     ? {
         ...reasoningBody(settings),
         model: settings.model,
         max_tokens: maxTokens,
-        system,
-        messages: providerMessages.filter((message) => message.role !== "system"),
+        ...(anthropicSystem !== undefined ? { system: anthropicSystem } : {}),
+        messages: anthropicMessages(providerMessages),
       }
     : {
         ...reasoningBody(settings),
         model: settings.model,
         messages: providerMessages,
-        max_tokens: maxTokens,
+        ...(useMaxCompletionTokens
+          ? { max_completion_tokens: maxTokens }
+          : { max_tokens: maxTokens }),
       };
   const headers = { "Content-Type": "application/json" };
   if (tools.length) {

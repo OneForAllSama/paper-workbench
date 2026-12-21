@@ -47,7 +47,7 @@ export default function PdfReferencePreview({document:pdf,request,language,paper
    render=page.render({canvas:node,viewport:page.getViewport({scale}),transform:[1,0,0,1,-cropLeft*scale,-cropTop*scale],background:'#fff'});await render.promise;if(disposed)return;node.dataset.rendered='true';
    setExcerpt(source);setBusy(false);
   })().catch(reason=>{if(!disposed){setBusy(false);setError(reason instanceof Error&&reason.message==='missing'?t('此引用没有可定位的目标，请在论文中搜索原文。','This reference has no usable destination. Search the paper text.'):t('暂时无法预览该引用，可跳到原文查看。','This reference could not be previewed. Open its source location.'));}});
-  return()=>{disposed=true;controller.abort();render?.cancel();};
+  return()=>{disposed=true;controller.abort();render?.cancel();const node=canvas.current;if(node){node.width=0;node.height=0;}};
  },[pdf,request.destination,request.label,language]);
  useEffect(()=>{
   const close=(event:Event)=>{if(event.target instanceof Node&&(host.current?.contains(event.target)||request.anchor.contains(event.target)))return;onClose();};

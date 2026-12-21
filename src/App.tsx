@@ -15,6 +15,7 @@ import { activityResultText, usableActivityResult, matchingActivityAnnotation } 
 import { resolveAbstractSource, type AbstractSourceView } from "./abstract-navigation";
 import {paperBibtex,paperDisplayDate} from './paper-bibliography';
 import {readWorkspaceHistory,workspaceHistoryState,workspaceLocation,workspaceUrl,loadWorkspaceHistoryPositions,saveWorkspaceHistoryPositions,type WorkspaceHistory} from './workspace-history';
+import { subscribeWorkspaceEvents } from './workspace-events';
 import { useChatScroll } from "./useChatScroll";
 import { adoptChatScroll, readChatScroll, removePaperChatScroll } from "./chat-scroll";
 import "./chat-scroll.css";
@@ -134,8 +135,13 @@ function download(text: string, name: string, type = "text/markdown") {
 
 export default function App() {
   const { locale, setLocale } = useLocale();
-  const [view, setView] = useState<View>(()=>{const initial=workspaceLocation(location.href);return initial.view==='paper'?'discover':initial.view;});
   const demo = isDemoWorkspace();
+  const [view, setView] = useState<View>(()=>{
+    const initial=workspaceLocation(location.href);
+    if (initial.view==='paper') return demo ? 'library' : 'discover';
+    if (demo && ['discover','research','usage'].includes(initial.view)) return 'library';
+    return initial.view;
+  });
   const [libraryLoaded,setLibraryLoaded]=useState(false);
   const [showBackup,setShowBackup]=useState(false);
   const [showGuide,setShowGuide]=useState(false);
@@ -145,7 +151,7 @@ export default function App() {
   const [figureReview, setFigureReview] = useState<{paperId:string;page:number}>();
   const [tab, setTab] = useState<"summary" | "paper">("summary");
   const [pdfVisited, setPdfVisited] = useState(false);
-  const [pdfNavigation, setPdfNavigation] = useState<{ page: number; nonce: number; fromOverview?: boolean; quote?: string; position?:PdfReadingPosition }>();
+  const [pdfNavigation, setPdfNavigation] = useState<{ page: number; nonce: number; fromOverview?: boolean; quote?: string; position?:PdfReadingPosition; silent?: boolean }>();
   const [historyReading,setHistoryReading]=useState<{paperId:string;readingId?:string;presentation:'article'|'interactive';revision:number}>();
   const historySuppressed=useRef(false);
   const historyRestoreTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -203,6 +209,7 @@ export default function App() {
   const [draft, setDraft] = useState(() => readChatDraft(chatDraftKey()));
   const prompt = draft.text, selectedPassage = draft.passage;
   const [chatImages,setChatImages]=useState<Record<string,DraftChatImage[]>>({});
+  const chatImagesRef=useRef(chatImages);chatImagesRef.current=chatImages;
   const [readingImages,setReadingImages]=useState(false);
   const imageInput=useRef<HTMLInputElement>(null);
   const imageReading=useRef(false);
@@ -211,10 +218,15 @@ export default function App() {
     if(imageReading.current||chatting||conversationBusy)return;
     imageReading.current=true;setReadingImages(true);setError("");
     try{
-      if((chatImages[key]?.length||0)+files.length>4)throw Error(t("最多附加 4 张图片","Attach up to 4 images"));
-      const added=await Promise.all(files.map(readChatImage)),all=[...(chatImages[key]||[]),...added];
-      if(all.reduce((sum,image)=>sum+image.data.length*3/4,0)>4*1024*1024)throw Error(t("图片总大小不能超过 4 MiB","Images must total at most 4 MiB"));
-      setChatImages(current=>({...current,[key]:all}));
+      const existing=chatImagesRef.current[key]||[];
+      if(existing.length+files.length>4)throw Error(t("最多附加 4 张图片","Attach up to 4 images"));
+      const added=await Promise.all(files.map(readChatImage));
+      setChatImages(current=>{
+        const merged=[...(current[key]||[]),...added];
+        if(merged.length>4)throw Error(t("最多附加 4 张图片","Attach up to 4 images"));
+        if(merged.reduce((sum,image)=>sum+image.data.length*3/4,0)>4*1024*1024)throw Error(t("图片总大小不能超过 4 MiB","Images must total at most 4 MiB"));
+        return {...current,[key]:merged};
+      });
     }catch(reason){setError((reason as Error).message);}finally{imageReading.current=false;setReadingImages(false);}
   }
   const [abstractOverflow, setAbstractOverflow] = useState(false);
@@ -244,7 +256,8 @@ export default function App() {
   const [searchSource, setSearchSource] = useState("all");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [reporting, setReporting] = useState(false);
+  const [reportingPaperId, setReportingPaperId] = useState<string | null>(null);
+  const reporting = !!paper && reportingPaperId === paper.id;
   const [language, setLanguage] = useState(() =>
     locale === "en" ? "en" : "zh-CN",
   );
@@ -252,7 +265,8 @@ export default function App() {
     setLanguage(locale === "en" ? "en" : "zh-CN");
   }, [locale]);
   const [showOriginal, setShowOriginal] = useState(false);
-  const [translating, setTranslating] = useState(false);
+  const [translatingPaperId, setTranslatingPaperId] = useState<string | null>(null);
+  const translating = !!paper && translatingPaperId === paper.id;
   useEffect(() => {
     try { localStorage.setItem("pw-language", language); } catch { /* Keep the in-session preference. */ }
   }, [language]);
@@ -292,6 +306,7 @@ export default function App() {
   const chatContext = useRef({ paperId: undefined as string | undefined, conversationId: undefined as string | undefined, key: chatDraftKey() });
   const attachedImages=chatImages[chatContext.current.key]||[];
   const pendingChats = useRef(new Set<string>());
+  const pendingResearchPrompt = useRef<string | null>(null);
   const chatScroll = useChatScroll(chatContext.current.key, chat, chatting);
   const navigationRevision = useRef(0);
   // A history lookup can be superseded while the displayed paper stays mounted.
@@ -402,7 +417,7 @@ export default function App() {
     setSelectedAnnotationId(entry.id || undefined);
     if (entry.id) {
       setAnnotationFocus({ id: entry.id, nonce: Date.now(), page });
-      goToPage(page);
+      goToPage(page, undefined, { silent: true });
     }
   }
   async function inlineAssist(input: {
@@ -434,52 +449,79 @@ export default function App() {
         response.result.source?.kind,
     };
   }
-  // External agent results arrive through the same API; keep a visible paper live.
+  // Live SSE sync replaces fixed 4-second polling. External agent updates
+  // push lightweight invalidations and the client fetches only affected slices.
+  const latestSyncRef = useRef<{ view: View; paperId?: string; conversationId?: string; conversationBusy: boolean }>({ view, paperId: paper?.id, conversationId, conversationBusy });
+  latestSyncRef.current = { view, paperId: paper?.id, conversationId, conversationBusy };
   useEffect(() => {
-    if (demo || view !== "paper" || !paper?.id || conversationBusy) return;
-    const id = paper.id;
-    let disposed = false,
-      pending = false;
-    const update = async () => {
-      if (document.hidden || pending) return;
+    if (demo) return;
+    let disposed = false, pending = false, lastFocusSync = 0;
+    const syncPaper = async (id: string, slices: { paper?: boolean; chat?: boolean; annotations?: boolean }) => {
+      if (disposed || pending) return;
+      const state = latestSyncRef.current;
+      if (state.view !== "paper" || state.paperId !== id || state.conversationBusy) return;
       pending = true;
       const revision = paperMutation.current, annotationRevision = annotationMutation.current, context = chatContext.current;
       try {
-        const r = await api<{ paper: Paper }>(
-          `/papers/${encodeURIComponent(id)}`,
-        );
-        if (!disposed && paperRef.current === id && revision === paperMutation.current)
-          setPaper((old) =>
-            JSON.stringify(old) === JSON.stringify(r.paper) ? old : r.paper,
-          );
-        const c = await api<{ messages: Message[]; conversationId?: string }>(
-          `/chats?paperId=${encodeURIComponent(id)}${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}` : ""}`,
-        );
-        if (!disposed && paperRef.current === id && !pendingChats.current.has(context.key) && chatContext.current === context) {
-          if (!conversationId && c.conversationId) activateChat(id, c.conversationId, true);
-          setChat((old) =>
-            JSON.stringify(old) === JSON.stringify(c.messages)
-              ? old
-              : c.messages,
-          );
+        if (slices.paper) {
+          const r = await api<{ paper: Paper }>(`/papers/${encodeURIComponent(id)}`);
+          if (!disposed && paperRef.current === id && revision === paperMutation.current) {
+            setPaper((old) => JSON.stringify(old) === JSON.stringify(r.paper) ? old : r.paper);
+            setPapers((old) => old.map((item) => item.id === r.paper.id ? r.paper : item));
+          }
         }
-        const notes = await api<{annotations: Annotation[]}>(`/papers/${id}/annotations`);
-        if (!disposed && paperRef.current === id && annotationRevision === annotationMutation.current)
-          setAnnotations(old => JSON.stringify(old) === JSON.stringify(notes.annotations) ? old : notes.annotations || []);
+        if (slices.chat) {
+          const cid = latestSyncRef.current.conversationId;
+          const c = await api<{ messages: Message[]; conversationId?: string }>(
+            `/chats?paperId=${encodeURIComponent(id)}${cid ? `&conversationId=${encodeURIComponent(cid)}` : ""}`,
+          );
+          if (!disposed && paperRef.current === id && !pendingChats.current.has(context.key) && chatContext.current === context) {
+            if (!cid && c.conversationId) activateChat(id, c.conversationId, true);
+            setChat((old) => JSON.stringify(old) === JSON.stringify(c.messages) ? old : c.messages);
+          }
+        }
+        if (slices.annotations) {
+          const notes = await api<{ annotations: Annotation[] }>(`/papers/${encodeURIComponent(id)}/annotations`);
+          if (!disposed && paperRef.current === id && annotationRevision === annotationMutation.current)
+            setAnnotations((old) => JSON.stringify(old) === JSON.stringify(notes.annotations) ? old : notes.annotations || []);
+        }
       } catch {
         /* Visible requests surface their own actionable errors. */
       } finally {
         pending = false;
       }
     };
-    const timer = setInterval(update, 4000);
-    window.addEventListener("focus", update);
+    const unsubscribe = subscribeWorkspaceEvents((event) => {
+      if (disposed || event.type !== "change") return;
+      const state = latestSyncRef.current;
+      const scopes = new Set(event.scopes || []);
+      const touchesPaper = (id: string) => !event.paperIds?.length || event.paperIds.includes(id);
+      if (scopes.has("papers")) void refresh().catch(() => {});
+      if (state.view === "paper" && state.paperId && touchesPaper(state.paperId)) {
+        const wantPaper = scopes.has("papers") || scopes.has("activities") || !scopes.size;
+        const wantChat = scopes.has("chats") || scopes.has("conversations") || !scopes.size;
+        const wantAnnotations = scopes.has("annotations") || !scopes.size;
+        if (wantPaper || wantChat || wantAnnotations) {
+          void syncPaper(state.paperId, { paper: wantPaper, chat: wantChat, annotations: wantAnnotations });
+        }
+      }
+    });
+    const onFocus = () => {
+      const now = Date.now();
+      if (document.hidden || now - lastFocusSync < 2000) return;
+      lastFocusSync = now;
+      const state = latestSyncRef.current;
+      if (state.view === "paper" && state.paperId) {
+        void syncPaper(state.paperId, { paper: true, chat: true, annotations: true });
+      }
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       disposed = true;
-      clearInterval(timer);
-      window.removeEventListener("focus", update);
+      unsubscribe();
+      window.removeEventListener("focus", onFocus);
     };
-  }, [view, paper?.id, chatting, conversationBusy, conversationId]);
+  }, [demo]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -519,12 +561,15 @@ export default function App() {
   useEffect(() => {
     if (!showImport && !showSettings && !showCite) return;
     const previous = document.activeElement as HTMLElement;
-    const focusable = () =>
-      Array.from(
-        document.querySelectorAll<HTMLElement>(
-          "[role=dialog] button:not(:disabled), [role=dialog] input:not(:disabled), [role=dialog] select, [role=dialog] textarea, [role=dialog] a[href]",
+    const focusable = () => {
+      const container = document.querySelector<HTMLElement>(".modal-backdrop [role=dialog]");
+      if (!container) return [];
+      return Array.from(
+        container.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]",
         ),
       ).filter((el) => el.offsetParent !== null);
+    };
     const timer = setTimeout(() => {
       const target = showSettings && settingsSection === 'recommendations' ? document.getElementById('recommendation-enabled') : undefined;
       (target || focusable()[0])?.focus();
@@ -537,6 +582,7 @@ export default function App() {
       }
       if (e.key === "Tab") {
         const items = focusable();
+        if (!items.length) return;
         const first = items[0],
           last = items[items.length - 1];
         if (e.shiftKey && document.activeElement === first) {
@@ -552,7 +598,7 @@ export default function App() {
     return () => {
       clearTimeout(timer);
       document.removeEventListener("keydown", trap);
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
     };
   }, [showImport, showSettings, showCite, importing, settingsSection]);
   async function refresh() {
@@ -581,6 +627,12 @@ export default function App() {
           if (chatContext.current === context) {
             activateChat(undefined, r.conversationId, true);
             setChat(r.messages);
+            if (pendingResearchPrompt.current) {
+              const queued = pendingResearchPrompt.current;
+              pendingResearchPrompt.current = null;
+              setPrompt(queued);
+              requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+            }
           }
         })
         .catch((e) => { if (chatContext.current === context) setError(e.message); })
@@ -746,11 +798,13 @@ export default function App() {
     else await importUrl(p.url);
   }
   async function favorite(p: Paper) {
+    paperMutation.current++;
     try {
       const r = await api<{ paper: Paper }>(`/papers/${p.id}`, {
         method: "PATCH",
         body: JSON.stringify({ favorite: !p.favorite }),
       });
+      paperMutation.current++;
       setPapers((xs) => xs.map((x) => (x.id === p.id ? r.paper : x)));
       setResults(current => current?.map(item => item.id === p.id
         ? { ...r.paper, searchPage: item.searchPage }
@@ -760,35 +814,19 @@ export default function App() {
       setError((e as Error).message);
     }
   }
-  async function generate() {
-    if (!paper || reporting) return;
-    const id = paper.id;
-    setReporting(true);
-    setError("");
-    try {
-      const r = await api<{ paper: Paper }>(`/papers/${id}/report`, {
-        method: "POST",
-        body: JSON.stringify({ adversarial: true, language }),
-      });
-      if (paperRef.current === id) setPaper(r.paper);
-      await refresh();
-      setNotice(t("报告已生成"));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setReporting(false);
-    }
-  }
   async function translate(target: "abstract" | "summary" | "report") {
-    if (!paper || translating) return;
+    if (!paper || translatingPaperId === paper.id) return;
     const id = paper.id;
-    setTranslating(true);
+    setTranslatingPaperId(id);
+    paperMutation.current++;
     setError("");
     try {
       const r = await api<{ paper: Paper }>(`/papers/${id}/translate`, {
         method: "POST",
         body: JSON.stringify({ language, target }),
       });
+      paperMutation.current++;
+      setPapers((xs) => xs.map((x) => (x.id === id ? r.paper : x)));
       if (paperRef.current === id) {
         setPaper(r.paper);
         setShowOriginal(false);
@@ -797,7 +835,7 @@ export default function App() {
     } catch (e) {
       setError((e as Error).message);
     } finally {
-      setTranslating(false);
+      setTranslatingPaperId(current => current === id ? null : current);
     }
   }
   async function ask(text = prompt, branch?: { history: Message[]; images?:DraftChatImage[] }) {
@@ -890,9 +928,12 @@ export default function App() {
   }
   async function remove(p: Paper) {
     if (!confirm(t(`从本地文库删除《${p.title}》及其解读、笔记和会话？`, `Delete “${p.title}” and its overviews, notes and conversations from your local library?`))) return;
+    paperMutation.current++;
     try {
       await api(`/papers/${p.id}`, { method: "DELETE" });
+      paperMutation.current++;
       removePaperDrafts(p.id);
+      setChatImages(current => Object.fromEntries(Object.entries(current).filter(([k]) => !k.startsWith(`paper:${p.id}:`) && k !== `paper:${p.id}`)));
       setQuestionTasks(tasks=>Object.fromEntries(Object.entries(tasks).filter(([,task])=>task.paperId!==p.id)));
       removePaperChatScroll(p.id);
       removeReadingPosition(p.id);
@@ -1354,6 +1395,7 @@ export default function App() {
     }
   }
   async function listConversations() {
+    if (showHistory) { setShowHistory(false); return; }
     if (conversationBusy || chatting) return;
     setConversationBusy(true);
     const context = chatContext.current;
@@ -1371,7 +1413,7 @@ export default function App() {
         if (chatContext.current !== context) return;
         setActivities(result.activities || []);
       }
-      setShowHistory(!showHistory);
+      setShowHistory(true);
     } catch (e) {
       if (chatContext.current === context) setError((e as Error).message);
     } finally {
@@ -1397,7 +1439,7 @@ export default function App() {
       if (chatContext.current === context) setConversationBusy(false);
     }
   }
-  function goToPage(page: number, quote?: string) {
+  function goToPage(page: number, quote?: string, options?: { silent?: boolean }) {
     const next = Math.max(1, Math.min(page, paper?.pageCount || page));
     if(paper){
       const snapshot=workspaceSnapshot();
@@ -1408,7 +1450,7 @@ export default function App() {
       setOverviewReturn(true);
     }
     setPdfPage(next);
-    setPdfNavigation({ page: next, nonce: ++navigationSequence.current, fromOverview: tab === "summary", quote });
+    setPdfNavigation({ page: next, nonce: ++navigationSequence.current, fromOverview: tab === "summary", quote, silent: options?.silent });
     setPdfVisited(true);
     setTab("paper");
   }
@@ -1539,7 +1581,7 @@ export default function App() {
           ) : (
             <div className="messages">
               {chat.map((m, i) => (
-                <div key={i} className={`message ${m.role}`} data-chat-anchor={chatScroll.anchors[i]}>
+                <div key={m.id || `msg-${i}-${m.role}`} className={`message ${m.role}`} data-chat-anchor={chatScroll.anchors[i]}>
                   {m.role === "assistant" && (
                     <div className="message-label">
                       <Sparkles size={14} /> {t("研究助手")}
@@ -1975,7 +2017,7 @@ export default function App() {
                       onPage={goToPage}
                       onSource={openReadingSource}
                       onError={setError}
-                      onBusy={setReporting}
+                      onBusy={busy => setReportingPaperId(busy ? paper.id : null)}
                       onAskSelection={(text,sourceLabel,question,source)=>askSelection({text,sourceLabel,question,...source})}
                     />
                     <section className="source-section">
@@ -2089,7 +2131,8 @@ export default function App() {
                       key={paper.id}
                       paperId={paper.id}
                       hasPdf={!!paper.localPdfUrl}
-                      onViewSource={() => { goToPage(annotations.find(entry => entry.id === selectedAnnotationId)?.page || 1); if (window.matchMedia("(max-width: 900px)").matches) setNotebook(false); }}
+                      onViewSource={() => { goToPage(annotations.find(entry => entry.id === selectedAnnotationId)?.page || 1, undefined, { silent: true }); if (window.matchMedia("(max-width: 900px)").matches) setNotebook(false); }}
+                      onJumpPage={(page) => goToPage(page, undefined, { silent: true })}
                       annotations={annotations}
                       selectedId={selectedAnnotationId}
                       selectionNonce={annotationFocus?.nonce}
@@ -2209,6 +2252,7 @@ export default function App() {
                       <button
                         key={s}
                         onClick={() => {
+                          pendingResearchPrompt.current = s;
                           navigate("research");
                           setPrompt(s);
                         }}
@@ -2612,6 +2656,7 @@ export default function App() {
       {showSettings && (
         <SettingsDialog
           current={settings}
+          initialSection={settingsSection}
           onClose={() => setShowSettings(false)}
           onSaved={(s) => {
             setSettings(s);

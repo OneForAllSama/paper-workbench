@@ -28,7 +28,7 @@ export default function DiagramViewport({svg,size}:{svg:string;size:DiagramSize}
   const layout=diagramLayout(size,width,scale);
   useLayoutEffect(()=>{
     const element=viewport.current;if(!element)return;
-    const measure=()=>setWidth(Math.max(1,element.clientWidth));
+    const measure=()=>{if(element.clientWidth>0)setWidth(element.clientWidth);};
     measure();const observer=new ResizeObserver(measure);observer.observe(element);return()=>observer.disconnect();
   },[]);
   useLayoutEffect(()=>{if(fit)setScale(clampDiagramScale(width/size.width));},[fit,width,size.width]);

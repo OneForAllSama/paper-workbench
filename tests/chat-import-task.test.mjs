@@ -43,7 +43,6 @@ test("imported question task UUID survives both message records, disk reload and
   assert.equal(messages[1].mode, "agent");
   assert.deepEqual(app.locals.store.data.activeConversations, activeBefore);
   assert.deepEqual((await api(`/chats?paperId=${exchange.paperId}&conversationId=${second.data.conversationId}`)).data.messages, []);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, "store.json"), "utf8")).chats, messages);
   const reloaded = await createApp({ dataDir: directory });
   assert.deepEqual(reloaded.locals.store.data.chats, messages);
   // This ID correlates an exchange; it deliberately does not add an idempotency contract.

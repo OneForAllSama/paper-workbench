@@ -7,18 +7,19 @@ const colors = ["yellow", "green", "blue", "pink", "purple"];
 const fields = ["kind", "page", "rects", "quote", "body", "color", "tags", "strokes", "language", "segments", "markerHidden"];
 const number = (value) => typeof value === "number" && Number.isFinite(value);
 const point = (value) => value && number(value.x) && number(value.y) && value.x >= 0 && value.y >= 0 && value.x <= 1 && value.y <= 1;
-const plain = (value, name, max, required = false) => {
+const plain = (value, name, max, required = false, { allowMarkup = false } = {}) => {
   if (typeof value !== "string" || value.length > max || (required && !value.trim()) || /\u0000/.test(value))
     throw new ApiError(`${name} must be text ${required ? "between 1 and " : "of up to "}${max} characters.`);
   // Notes are untrusted Markdown; active HTML and remote image embeds are never accepted.
-  if (/<\s*(?:script|iframe|object|embed|img)\b|!\[[^\]]*\]\s*[([]/i.test(value))
+  if (!allowMarkup && /<\s*(?:script|iframe|object|embed|img)\b|!\[[^\]]*\]\s*[([]/i.test(value))
     throw new ApiError(`${name} cannot contain active HTML or embedded remote images.`);
   return value.trim();
 };
 
 export function validatePage(page, paper) {
-  if (!Number.isInteger(page) || page < 1 || (paper.filePath
-    ? !paper.pages?.some((entry) => entry.number === page) : page !== 1))
+  const maxPage = Math.max(paper.pageCount || 0, ...(paper.pages || []).map((entry) => entry.number || 0));
+  const validPdfPage = maxPage > 0 ? page <= maxPage : Boolean(paper.pages?.some((entry) => entry.number === page));
+  if (!Number.isInteger(page) || page < 1 || (paper.filePath ? !validPdfPage : page !== 1))
     throw new ApiError("page must reference an existing source page.");
   return page;
 }
@@ -165,9 +166,9 @@ export function annotationMarkdown(paper, annotations) {
 function portableSourceUrl(value) {
   try {
     const url = new URL(value);
-    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") ||
       (net.isIP(host) && !isPublicAddress(host)) ||
       [...url.searchParams.keys()].some(key => /token|api.?key|signature|credential|authorization|password|secret|session/i.test(key))) return "";
     url.hash = "";

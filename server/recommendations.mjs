@@ -18,7 +18,7 @@ export function recommendationBinding(paper, settings, language) {
   const selected = { ...profile, model: config.model };
   const context = paperContextDetails(paper, Math.min(profile.contextChars || 44000, 44000));
   const key = hash({ version: 4, language, source: recommendationSourceRevision(paper),
-    configuration: [profile.id, profile.provider, profile.baseUrl, config.model, profile.contextChars, profile.maxOutputTokens, profile.extraBody] });
+    configuration: [profile.id, profile.provider, profile.baseUrl, config.model, profile.contextChars, profile.maxOutputTokens, profile.extraBody, profile.modelReasoning?.[config.model] || null] });
   return { key, selected, context };
 }
 export function cachedRecommendations(paper, binding) {

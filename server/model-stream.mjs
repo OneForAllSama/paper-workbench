@@ -20,12 +20,13 @@ export async function readModelStream(response, anthropic, emit, recordUsage, on
       if (anthropic) {
         if (data.type === 'message_start') { usage = { ...data.message?.usage }; recordUsage(usage); }
         if (data.type === 'content_block_start') {
+          if (!Number.isInteger(data.index) || data.index < 0 || data.index >= 64) throw new ApiError('Invalid model stream block index.', 502);
           const block = { ...data.content_block }; blocks[data.index] = block;
           if (block.type === 'text') delta('text', block.text);
           if (block.type === 'thinking') delta('reasoning', block.thinking);
         }
         if (data.type === 'content_block_delta') {
-          const block = blocks[data.index], d = data.delta;
+          const block = Number.isInteger(data.index) ? blocks[data.index] : undefined, d = data.delta;
           if (!block || !d) throw new ApiError('Invalid model stream block.', 502);
           if (d.type === 'text_delta') { block.text = (block.text || '') + d.text; delta('text', d.text); }
           if (d.type === 'thinking_delta') { block.thinking = (block.thinking || '') + d.thinking; delta('reasoning', d.thinking); }
@@ -39,9 +40,17 @@ export async function readModelStream(response, anthropic, emit, recordUsage, on
         const choice = data.choices?.find(c => c.index === 0 || c.index === undefined); if (!choice) continue;
         const d = choice.delta || {};
         if (typeof d.content === 'string') { message.content += d.content; delta('text', d.content); }
-        for (const field of ['reasoning_content', 'reasoning']) if (typeof d[field] === 'string') { message[field] = (message[field] || '') + d[field]; delta('reasoning', d[field]); }
+        const reasoningField = typeof d.reasoning_content === 'string' && d.reasoning_content
+          ? 'reasoning_content'
+          : typeof d.reasoning === 'string' && d.reasoning
+            ? 'reasoning'
+            : undefined;
+        if (reasoningField) { message[reasoningField] = (message[reasoningField] || '') + d[reasoningField]; delta('reasoning', d[reasoningField]); }
         // Opaque provider fields may be required on the next tool round, but are never UI text.
-        if (Array.isArray(d.reasoning_details)) message.reasoning_details = [...(message.reasoning_details || []), ...d.reasoning_details];
+        if (Array.isArray(d.reasoning_details)) {
+          message.reasoning_details ||= [];
+          message.reasoning_details.push(...d.reasoning_details);
+        }
         if (typeof d.encrypted_content === 'string') message.encrypted_content = (message.encrypted_content || '') + d.encrypted_content;
         if (d.extra_content && typeof d.extra_content === 'object') message.extra_content = { ...message.extra_content, ...d.extra_content };
         for (const part of d.tool_calls || []) {
@@ -61,13 +70,18 @@ export async function readModelStream(response, anthropic, emit, recordUsage, on
     if (error instanceof ApiError) throw error;
     throw new ApiError('The model stream was interrupted. Retry the question; no incomplete answer was saved.', 502);
   }
-  if (!complete || !stop) throw new ApiError('The model stream ended before completion. No incomplete answer was saved.', 502);
+  if (!stop || (anthropic && !complete)) throw new ApiError('The model stream ended before completion. No incomplete answer was saved.', 502);
   if (anthropic) {
-    for (const block of blocks) if (block?.type === 'tool_use' && block.partialJson !== undefined) {
-      try { block.input = JSON.parse(block.partialJson); } catch { throw new ApiError('Invalid streamed tool arguments.', 502); }
+    const dense = blocks.filter(Boolean);
+    for (const block of dense) if (block.type === 'tool_use' && block.partialJson !== undefined) {
+      if (block.partialJson.trim()) {
+        try { block.input = JSON.parse(block.partialJson); } catch { throw new ApiError('Invalid streamed tool arguments.', 502); }
+      } else {
+        block.input = block.input && typeof block.input === 'object' ? block.input : {};
+      }
       delete block.partialJson;
     }
-    return { content: blocks, stop_reason: stop, usage };
+    return { content: dense, stop_reason: stop, usage };
   }
   if (calls.length) message.tool_calls = calls.filter(Boolean);
   return { choices: [{ message, finish_reason: stop }], usage };

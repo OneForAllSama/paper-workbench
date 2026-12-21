@@ -48,7 +48,7 @@ export function reasoningBody(settings){
   // thinking.disabled otherwise conflicts with low/high, and Kimi rejects it.
   // Default above still preserves the user's original extra parameters.
   if(documentedReasoning(settings))delete body.thinking;
-  if(body.output_config){const {effort,...rest}=body.output_config;body.output_config=rest;}
+  if(body.output_config){const {effort,...rest}=body.output_config;if(Object.keys(rest).length)body.output_config=rest;else delete body.output_config;}
   return {...body,reasoning_effort:value};
  }
  if(config.protocol==='anthropic-effort')return {...body,thinking:{type:'adaptive'},output_config:{...body.output_config,effort:value}};

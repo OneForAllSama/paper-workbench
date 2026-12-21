@@ -12,7 +12,7 @@ export default function WorkspaceBackup({onClose,onRestored}:{onClose:()=>void;o
  const dialog=useRef<HTMLDialogElement>(null),input=useRef<HTMLInputElement>(null);
  const [busy,setBusy]=useState<'export'|'preview'|'restore'|null>(null);
  const [preview,setPreview]=useState<Preview|null>(null),[confirmed,setConfirmed]=useState(false),[complete,setComplete]=useState<Summary|null>(null),[error,setError]=useState('');
- useEffect(()=>{dialog.current?.showModal();},[]);
+ useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal?.();return()=>{if(node?.open)node.close?.();};},[]);
  useEffect(()=>{
   const target=dialog.current?.querySelector(error?'.workspace-backup-error':'.workspace-backup-preview');
   if(target){const frame=requestAnimationFrame(()=>target.scrollIntoView({block:'nearest',behavior:'smooth'}));return()=>cancelAnimationFrame(frame);}

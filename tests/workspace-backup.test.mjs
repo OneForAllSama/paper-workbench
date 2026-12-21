@@ -51,7 +51,7 @@ test('failed persistence removes only imported records and retains concurrent ed
  const source=await fixture(t),parsed=await parseWorkspaceBackup((await createWorkspaceBackup(source)).buffer);const originalIds=source.data.papers.map(p=>p.id);let calls=0;const realSave=source.save.bind(source);
  source.save=async()=>{if(++calls===1){source.data.papers.push({id:'concurrent',title:'Concurrent paper',authors:[],tags:[],text:''});source.data.settings.model='new-model';throw new Error('disk full');}return realSave();};
  await assert.rejects(restoreWorkspaceBackup(source,parsed),/Restore failed/);assert.deepEqual(source.data.papers.map(p=>p.id),[...originalIds,'concurrent']);assert.equal(source.data.settings.model,'new-model');assert.deepEqual(source.data.collections.find(f=>f.id==='status-reading').paperIds,['paper-1']);assert.equal(source.data.annotations.length,1);assert.deepEqual(await readdir(path.join(source.directory,'restored')),[]);
- const saved=JSON.parse(await readFile(source.file));assert.equal(saved.papers.length,2);assert.equal(saved.settings.model,'new-model');
+ const saved=(await new Store(source.directory).init()).data;assert.equal(saved.papers.length,2);assert.equal(saved.settings.model,'new-model');
 });
 test('HTTP preview is non-mutating and restore requires explicit confirmation; retries are idempotent',async t=>{
  const store=await fixture(t),app=express();app.use(express.json());registerWorkspaceBackup(app,store,fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(next));app.use((e,_req,res,_next)=>res.status(e.status||500).json({error:e.message}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>{server.closeAllConnections();server.close();});const base=`http://127.0.0.1:${server.address().port}/api/workspace`;
@@ -65,7 +65,7 @@ test('multi-megabyte PDFs use bounded decoding and restore readable bytes',async
 test('a failed compensating save retains staged PDFs needed by a possibly durable snapshot',async t=>{
  const store=await fixture(t),parsed=await parseWorkspaceBackup((await createWorkspaceBackup(store)).buffer),realSave=store.save.bind(store);let calls=0;
  store.save=async()=>{if(++calls===1)await realSave();throw new Error('Storage connection lost after write');};await assert.rejects(restoreWorkspaceBackup(store,parsed));assert.equal(store.data.papers.length,1);
- const disk=JSON.parse(await readFile(store.file));assert.equal(disk.papers.length,2);assert.deepEqual(await readStoredPdf(disk.papers[1],store.directory),pdf);
+ const disk=(await new Store(store.directory).init()).data;assert.equal(disk.papers.length,2);assert.deepEqual(await readStoredPdf(disk.papers[1],store.directory),pdf);
 });
 test('integrated routes retain local-only guards and expose restored library records',async t=>{
  const store=await fixture(t),{createApp}=await import('../server/index.mjs'),app=await createApp({dataDir:store.directory});const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>{server.closeAllConnections();server.close();});const base=`http://127.0.0.1:${server.address().port}`;

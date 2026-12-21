@@ -85,7 +85,7 @@ type Props = {
   page: number;
   onPage?: (page: number) => void;
   active?: boolean;
-  navigation?: { page: number; nonce: number; fromOverview?: boolean; quote?: string; position?: PdfReadingPosition };
+  navigation?: { page: number; nonce: number; fromOverview?: boolean; quote?: string; position?: PdfReadingPosition; silent?: boolean };
   onReturnToOverview?: () => void;
   onManageFigures?: (page:number) => void;
   initialPosition?: PdfReadingPosition;
@@ -373,7 +373,12 @@ export function RenderedPage({
               })().catch(() => {});
             };
           } else {
-            const target = new URL(annotation.url, window.location.href);
+            let target: URL;
+            try {
+              target = new URL(annotation.url, window.location.href);
+            } catch {
+              continue;
+            }
             if (!["https:", "http:", "mailto:"].includes(target.protocol))
               continue;
             link.href = target.href;
@@ -416,7 +421,7 @@ export function RenderedPage({
       }
       element.replaceChildren();
     };
-  }, [document, number, scale, active, retry, language]);
+  }, [document, number, scale, active, retry]);
   return (
     <div
       className="pdf-continuous-page"
@@ -430,7 +435,7 @@ export function RenderedPage({
         ref={surface}
         style={{ width, height }}
       />
-      {active && reference && <PdfReferencePreview document={document} request={reference} language={language} paperColors={paperColors} onClose={closeReference} onNavigate={onNavigate} onPointerEnter={() => clearTimeout(referenceTimer.current)} onPointerLeave={leaveReference}/>}
+      {active && reference && <PdfReferencePreview key={`${reference.label}:${JSON.stringify(reference.destination)}`} document={document} request={reference} language={language} paperColors={paperColors} onClose={closeReference} onNavigate={onNavigate} onPointerEnter={() => clearTimeout(referenceTimer.current)} onPointerLeave={leaveReference}/>}
       {active && searchMatch && <div className="pdf-search-highlights" aria-hidden="true">{searchRects.map((rect, index) => <span key={index} className="pdf-search-highlight" style={{left:`${rect.x * 100}%`, top:`${rect.y * 100}%`, width:`${rect.width * 100}%`, height:`${rect.height * 100}%`}} />)}</div>}
       {active && (
         <AnnotationLayer
@@ -640,7 +645,7 @@ export default function PdfReader({
     dismissedSelection.current=lastSelection.current; setSelectionMenu(null); setInlineResult(null); setNoteEditor(null);
     setSelectionQuestion(""); setDraftFolded(false); setDraftRestoring(false); setDraftLocationUnavailable(false); setAnnotationError("");
   };
-  useEffect(() => { clearSelectionDraft(); }, [url, paperId, language, active]);
+  useEffect(() => { clearSelectionDraft(); }, [url, paperId]);
   useEffect(() => () => { draftRestoreToken.current++; cancelAnimationFrame(draftRestoreFrame.current); }, []);
   const updateDraftChip = () => {
     const element=host.current;if(!element)return;
@@ -912,6 +917,8 @@ export default function PdfReader({
       useSystemFonts: true,
       cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
       cMapPacked: true,
+      standardFontDataUrl: `${window.location.origin}/api/pdf-standard-fonts/`,
+      wasmUrl: `${window.location.origin}/api/pdf-wasm/`,
     });
     (async () => {
       const pdf = await task.promise;
@@ -1107,7 +1114,7 @@ export default function PdfReader({
     citationLifetime.current.begin(citationKey);
     setCitationPage(null);setCitationMatch(null); setCitationStatus(null);
     const quote = navigation?.quote?.trim();
-    if (navigation.position) return;
+    if (navigation.position || navigation.silent) return;
     setSearchOpen(false);setSearchMatch(null);
     if (!quote || quote.length > 500) {
       setCitationPage(navigation.page);setCitationStatus("page");
@@ -1187,7 +1194,7 @@ export default function PdfReader({
       else setHorizontal(viewport.scrollLeft);
     }
     updateVisiblePages();
-  }, [annotationFocus?.id, annotationFocus?.nonce, annotationFocus?.page, document, width, active]);
+  }, [annotationFocus?.id, annotationFocus?.nonce, annotationFocus?.page, annotations, document, width, active]);
 
   useEffect(() => {
     if (!inlineResult && !noteEditor) return;
@@ -1282,8 +1289,12 @@ export default function PdfReader({
     setNavigationHistory(history => history.slice(0, -1));
     const sheet = host.current?.querySelector<HTMLElement>(`[data-pdf-page="${position.page}"]`);
     if (!host.current || !sheet) return;
-    anchor.current = position;
-    setZoom(position.zoom);
+    if (position.zoom !== zoom) {
+      anchor.current = position;
+      setZoom(position.zoom);
+      return;
+    }
+    anchor.current = null;
     host.current.scrollTop = sheet.offsetTop + position.fraction * sheet.offsetHeight;
     setHorizontal(position.left);
     updateVisiblePages();
@@ -1852,20 +1863,24 @@ export default function PdfReader({
           const bounds = sheet.getBoundingClientRect();
           const x = (event.clientX - bounds.left) / bounds.width;
           const y = (event.clientY - bounds.top) / bounds.height;
+          const pageNumber = Number(sheet.dataset.pdfPage);
           const selected = [...annotations]
             .reverse()
-            .find(
-              (item) =>
-                item.page === Number(sheet.dataset.pdfPage) &&
-                item.rects?.some(
-                  (rect) =>
-                    x >= rect.x &&
-                    x <= rect.x + rect.width &&
-                    y >= rect.y &&
-                    y <= rect.y + rect.height + 0.003,
-                ),
+            .find((item) =>
+              !item.markerHidden &&
+              annotationSegments(item).some(
+                (segment) =>
+                  segment.page === pageNumber &&
+                  segment.rects?.some(
+                    (rect) =>
+                      x >= rect.x &&
+                      x <= rect.x + rect.width &&
+                      y >= rect.y &&
+                      y <= rect.y + rect.height + 0.003,
+                  ),
+              ),
             );
-          if (selected) onSelectAnnotation(selected.id);
+          if (selected) onSelectAnnotation(selected.id, pageNumber);
         }}
         onKeyDown={(event) => {
           if (
@@ -1886,12 +1901,7 @@ export default function PdfReader({
               currentPage.current + (event.key === "ArrowRight" ? 1 : -1),
             ),
           );
-          const sheet = event.currentTarget.querySelector<HTMLElement>(
-            `[data-pdf-page="${next}"]`,
-          );
-          if (sheet)
-            event.currentTarget.scrollTop = Math.max(0, sheet.offsetTop - 16);
-          updateVisiblePages();
+          navigateToPage(next);
         }}
         aria-busy={!document && !error}
         onCopy={event => {

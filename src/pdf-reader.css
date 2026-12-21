@@ -652,7 +652,6 @@
 .reader-annotation-layer {
   position: absolute;
   inset: 0;
-  z-index: 3;
   pointer-events: none;
 }
 .reader-annotation-paint {
@@ -665,12 +664,12 @@
   mix-blend-mode: multiply;
 }
 .reader-annotation-paint .is-focused {
-  filter: drop-shadow(0 0 0.001px #8562a5);
+  filter: drop-shadow(0 0 2px #8562a5);
 }
 .reader-annotation-marker {
   position: absolute;
   right: 4px;
-  z-index: 1;
+  z-index: 4;
   width: 25px;
   height: 25px;
   display: grid;
@@ -1299,6 +1298,6 @@ html[data-theme="dark"] .pdf-reader[data-paper-colors="theme"] {
 @media (pointer: coarse) { .pdf-selection-menu .pdf-popover-close { min-width: 40px; max-width: 40px; min-height: 44px; } }
 .reader-inline-underline { position:absolute; height:7px; transform:translateY(-3px); border:0; background:transparent; pointer-events:auto; cursor:pointer; padding:0; border-radius:2px; }
 .reader-inline-underline:hover,.reader-inline-underline:focus-visible { background:color-mix(in srgb, var(--accent) 35%, transparent); outline:1px solid var(--accent); }
-.pdf-restore-markers { position:absolute; bottom:12px; left:16px; z-index:8; padding:6px 10px; border-radius:16px; border:1px solid var(--line); background:var(--panel); color:var(--muted); font-size:12px; }
+.pdf-restore-markers { position:absolute; bottom:14px; right:16px; z-index:8; padding:6px 10px; border-radius:16px; border:1px solid var(--line); background:var(--panel); color:var(--muted); font-size:12px; box-shadow:0 2px 10px #0001; }
 /* Page-only citations identify the page; never invent a paragraph match. */
 .pdf-continuous-page[data-citation-target="true"] { outline:3px solid color-mix(in srgb,var(--accent) 70%,transparent); outline-offset:-3px; }

@@ -10,7 +10,7 @@
 @media(max-width:600px){.pdf-search-bar{padding:8px}.pdf-search-controls{gap:3px}.pdf-search-controls>svg{display:none}.pdf-search-controls input{font-size:16px}.pdf-search-controls button{width:30px;min-height:36px}.pdf-search-count{font-size:11px}}
 .pdf-find-toggle{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:30px;height:30px;padding:0;border:1px solid transparent;border-radius:6px;color:var(--text);background:transparent;cursor:pointer}
 .pdf-find-toggle:hover,.pdf-find-toggle[aria-expanded=true]{background:var(--tint);border-color:var(--line)}
-.pdf-search-highlights{position:absolute;inset:0;pointer-events:none;z-index:3}
+.pdf-search-highlights{position:absolute;inset:0;pointer-events:none}
 .pdf-search-highlight{position:absolute;background:#ffb42e66;border:1px solid #d08114aa;border-radius:2px;box-sizing:border-box;mix-blend-mode:multiply;pointer-events:none}
 [data-theme=dark] .pdf-reader[data-paper-colors="theme"] .pdf-search-highlight{background:#ffbd4766;border-color:#ffc257;mix-blend-mode:screen}
 @media(pointer:coarse){.pdf-find-toggle{min-width:36px;min-height:40px}}

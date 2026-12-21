@@ -33,7 +33,11 @@ export function parseReadingSectionLocation(href: string, paperId?: string): Rea
 /** Construct a runtime link. No endpoint or paper text is persisted by this feature. */
 export function readingSectionUrl(href: string, paperId: string, readingId: string, section: number) {
   const url = new URL(href);
-  url.search = new URLSearchParams({ paper: paperId }).toString();
+  const demo = url.searchParams.get('demo') === '1';
+  const params = new URLSearchParams();
+  if (demo) params.set('demo', '1');
+  params.set('paper', paperId);
+  url.search = params.toString();
   url.hash = new URLSearchParams({ reading: readingId, section: String(section) }).toString();
   return url.href;
 }

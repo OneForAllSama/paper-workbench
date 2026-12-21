@@ -73,7 +73,13 @@ export default function AssistantDock({ width, onWidthChange, onClose, children,
     className={`assistant-dock ${resizing ? "is-resizing" : ""}`}
     data-testid="assistant-dock"
     onKeyDown={event => {
-      if (event.key === "Escape") { event.stopPropagation(); onClose(); return; }
+      if (event.key === "Escape") {
+        // Ignore Escape from React Portals (model menu, preferences, previews) rendered outside this DOM node.
+        if (!host.current?.contains(event.target as Node)) return;
+        event.stopPropagation();
+        onClose();
+        return;
+      }
       if (event.key !== "Tab" || viewport >= DESKTOP_MIN) return;
       // Narrow screens use an overlay. Keep keyboard navigation in the visible
       // panel while retaining the underlying paper's position and selection.

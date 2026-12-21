@@ -79,7 +79,7 @@ export default function Mark({
   }, [sectionNavigation, sourceOffset]);
   const figureSlots = useMemo(() => figures && pdfUrl ? readingFigureSlots(children) : [], [children, !!figures, pdfUrl]);
   if (figures && pdfUrl && figureSlots.length) {
-    const parts: { text: string; start: number; figure?: string; rows?: FigureReading[]; stale?: boolean }[] = [];
+    const parts: { text: string; start: number; figure?: string; figureObj?: Figure; rows?: FigureReading[]; stale?: boolean }[] = [];
     let cursor = 0;
     for (const match of figureSlots) {
       parts.push({ text: children.slice(cursor, match.start), start: cursor });
@@ -88,7 +88,7 @@ export default function Mark({
       const revisions = new Set([pdfRevision, readingRevision, figure?.source?.pdfRevision].filter(Boolean));
       const stale = revisions.size > 1 || !!(pageCount && figure && figure.page > pageCount);
       const table = figure && !stale ? boundReadings(children.slice(match.end), figure) : undefined;
-      parts.push({text:"",start:match.start,figure:match.id,rows:table?.rows,stale});
+      parts.push({text:"",start:match.start,figure:match.id,figureObj:figure,rows:table?.rows,stale});
       cursor = match.end + (table?.length || 0);
     }
     parts.push({ text: children.slice(cursor), start: cursor });
@@ -101,7 +101,7 @@ export default function Mark({
                 {part.text}
               </Mark>
             );
-          const figure = figures.find((f) => f.id === part.figure);
+          const figure = part.figureObj;
           if (part.stale) return <p key={i} role="status">{t("图表与当前 PDF 版本不一致，无法核对原图。","Figure unavailable for this PDF revision.")}</p>;
           const image = figure && <PdfFigure
             url={pdfUrl} page={figure.page} crop={figure.crop}

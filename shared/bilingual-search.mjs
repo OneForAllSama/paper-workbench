@@ -132,7 +132,8 @@ function queryGroups(input) {
       if (!word || word.length>200 || stop.has(word)) continue;
       if (/^[+±.\d-]/.test(word)) {
         const numeric=numericKey(word);
-        groups.set(numeric,{numeric,originals:new Set([key(word)])});
+        if (!groups.has(numeric)) groups.set(numeric,{numeric,originals:new Set()});
+        groups.get(numeric).originals.add(key(word));
       }
       else if (word.length>1) add(word,word,aliasPattern(word));
     }
@@ -180,7 +181,7 @@ export function prepareBilingualSearch(query) {
     // PDF search normally passes pre-normalized pages. Preserve original UTF-16
     // offsets when matching the raw source, e.g. across a ligature or wrap.
     const folded=fold(source);
-    const index=folded.length===source.length?null:normalizeWithOffsets(source);
+    const index=folded===source.toLowerCase()?null:normalizeWithOffsets(source);
     const text=index?index.text.replace(/\u2212/g,'-'):folded;
     const spans=[];
     for (const entry of groups) {

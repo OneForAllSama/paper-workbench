@@ -53,7 +53,7 @@ test('visual tool guards reject unsupported models, wrong scope, unknown figures
 
 for(const provider of ['openai','anthropic'])test(`${provider}: image input sends ordered full pages in a stable prefix and selected style`,async()=>{
  const requests=[];const answer=await answerQuestion([paper],'Explain',[],{...settings,provider,assistant:{styleId:'concise',pdfMode:'images',customStyles:[]}},{renderImage:async(_p,_d,{page})=>{requests.push(page);return fixtureImage;},fetchImpl:async(_u,o)=>{
-   const body=JSON.parse(o.body),serialized=JSON.stringify(body);assert.ok(!serialized.includes('TEXT_PAGE_ONE'));assert.match(serialized,/Answer style: concise/);const imageMessage=body.messages.find(m=>Array.isArray(m.content));assert.equal(imageMessage.content.length,4);assert.match(imageMessage.content[0].text,/page 1/);assert.match(imageMessage.content[2].text,/page 2/);return reply(provider,[],'Answer');
+   const body=JSON.parse(o.body),serialized=JSON.stringify(body);assert.ok(!serialized.includes('TEXT_PAGE_ONE'));assert.match(serialized,/Answer style: concise/);const imageMessage=body.messages.find(m=>Array.isArray(m.content));assert.equal(imageMessage.content.length,provider==='anthropic'?5:4);assert.match(imageMessage.content[0].text,/page 1/);assert.match(imageMessage.content[2].text,/page 2/);return reply(provider,[],'Answer');
  }});assert.deepEqual(requests,[1,2]);assert.equal(answer.source.initialPageImageCount,2);assert.equal(answer.source.pixelsProvided,true);assert.equal(answer.source.questionAgent.initialSources[0].coverage,'full-page-images');
 });
 

@@ -1,9 +1,11 @@
 import {DEFAULT_ASSISTANT_PREFERENCES} from '../shared/assistant-prompts.mjs';
 import {defaultCollections} from './collections.mjs';
 import { DEFAULT_CONTEXT_CHARS, MIN_CONTEXT_CHARS, MAX_CONTEXT_CHARS, DEFAULT_OUTPUT_TOKENS } from '../shared/model-limits.mjs';
-import { mkdir, readFile, writeFile, rename, chmod } from "node:fs/promises";
+import { mkdir, readFile, chmod } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { readingState, readingDerivationRevision } from "./reading.mjs";
 import { currentVisualEvidence, visualEvidenceMatches } from "./vision.mjs";
 import { usableInteractiveTranslation, INTERACTIVE_TRANSLATION_INCOMPLETE } from "./interactive.mjs";
@@ -47,84 +49,402 @@ export function normalizeProfiles(settings = defaultSettings) {
   return { ...active, profiles, disabledProfiles, assistant: assistant || structuredClone(DEFAULT_ASSISTANT_PREFERENCES), activeProfileId: active.id, vision: vision || { enabled: false }, recommendations: recommendations || { enabled: false, profileId: '', model: '' } };
 }
 
+function isLocalBaseUrl(value) {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+const ROW_TABLES = [
+  { key: "conversations", table: "conversations", extraCols: ["paper_id"], extraVal: (row) => [row.paperId ?? null] },
+  { key: "chats", table: "chats", extraCols: ["conversation_id", "paper_id"], extraVal: (row) => [row.conversationId ?? null, row.paperId ?? null] },
+  { key: "annotations", table: "annotations", extraCols: ["paper_id"], extraVal: (row) => [row.paperId ?? null] },
+  { key: "activities", table: "activities", extraCols: ["paper_id"], extraVal: (row) => [row.paperId ?? null] },
+  { key: "collections", table: "collections", extraCols: [], extraVal: () => [] },
+];
+
 export class Store {
-  constructor(directory) {
+  constructor(directory, { onChange } = {}) {
     this.directory = directory;
-    this.file = path.join(directory, "store.json");
+    this.file = path.join(directory, "store.sqlite");
+    this.legacyFile = path.join(directory, "store.json");
+    this.onChange = onChange;
     this.queue = Promise.resolve();
+    this.db = null;
+    this._rowKeys = new WeakMap();
+    this._snapshots = {
+      settings: null,
+      activeConversations: null,
+      papers: new Map(),
+      paperPages: new Map(),
+      conversations: new Map(),
+      chats: new Map(),
+      annotations: new Map(),
+      activities: new Map(),
+      collections: new Map(),
+    };
+  }
+  _keyOf(row) {
+    if (typeof row?.id === "string" && row.id) return row.id;
+    let synthetic = this._rowKeys.get(row);
+    if (!synthetic) {
+      synthetic = `row:${randomUUID()}`;
+      this._rowKeys.set(row, synthetic);
+    }
+    return synthetic;
+  }
+  _initSchema() {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS papers (
+        id TEXT PRIMARY KEY,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS paper_pages (
+        paper_id TEXT PRIMARY KEY,
+        text TEXT,
+        pages TEXT
+      );
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        paper_id TEXT,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS chats (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT,
+        paper_id TEXT,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS annotations (
+        id TEXT PRIMARY KEY,
+        paper_id TEXT,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS activities (
+        id TEXT PRIMARY KEY,
+        paper_id TEXT,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS collections (
+        id TEXT PRIMARY KEY,
+        position INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_chats_conv ON chats(conversation_id, position);
+      CREATE INDEX IF NOT EXISTS idx_chats_paper ON chats(paper_id, position);
+      CREATE INDEX IF NOT EXISTS idx_annotations_paper ON annotations(paper_id, position);
+      CREATE INDEX IF NOT EXISTS idx_activities_paper ON activities(paper_id, position);
+      CREATE INDEX IF NOT EXISTS idx_conversations_paper ON conversations(paper_id, position);
+    `);
+  }
+  _hydrateData(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.papers) || !Array.isArray(raw.chats)) {
+      throw new Error("Invalid data schema");
+    }
+    const data = raw;
+    data.settings = normalizeProfiles({
+      ...defaultSettings,
+      ...data.settings,
+    });
+    if (!Array.isArray(data.conversations)) {
+      data.conversations = [];
+      data.activeConversations = {};
+      const groups = new Map();
+      for (const message of data.chats) {
+        const key = message.paperId ? `paper:${message.paperId}` : "global";
+        let conversation = groups.get(key);
+        if (!conversation) {
+          conversation = {
+            id: randomUUID(),
+            paperId: message.paperId || null,
+            title: String(message.content || "").slice(0, 80),
+            createdAt: message.createdAt || new Date().toISOString(),
+            updatedAt: message.createdAt || new Date().toISOString(),
+          };
+          groups.set(key, conversation);
+          data.conversations.push(conversation);
+          data.activeConversations[key] = conversation.id;
+        }
+        message.conversationId = conversation.id;
+        conversation.updatedAt = message.createdAt || conversation.updatedAt;
+      }
+      data.version = 3;
+    }
+    data.version = 3;
+    data.activeConversations ||= {};
+    data.annotations ||= [];
+    data.activities ||= [];
+    data.collections ||= defaultCollections();
+    for (const conversation of data.conversations) conversation.kind ||= "question";
+    return data;
+  }
+  _loadFromSqlite() {
+    const metaRows = this.db.prepare("SELECT key, value FROM meta").all();
+    if (!metaRows.length) return null;
+    const meta = Object.fromEntries(metaRows.map((row) => [row.key, row.value]));
+    const pagesByPaper = new Map(
+      this.db
+        .prepare("SELECT paper_id, text, pages FROM paper_pages")
+        .all()
+        .map((row) => [row.paper_id, row]),
+    );
+    const papers = this.db
+      .prepare("SELECT id, payload FROM papers ORDER BY position ASC")
+      .all()
+      .map((row) => {
+        const paper = JSON.parse(row.payload);
+        const body = pagesByPaper.get(row.id);
+        if (body) {
+          if (body.text !== null) paper.text = body.text;
+          if (body.pages !== null) paper.pages = JSON.parse(body.pages);
+        }
+        return paper;
+      });
+    const readTable = (table) =>
+      this.db
+        .prepare(`SELECT payload FROM ${table} ORDER BY position ASC`)
+        .all()
+        .map((row) => JSON.parse(row.payload));
+    const data = this._hydrateData({
+      version: Number(meta.schema_version || 3),
+      papers,
+      conversations: readTable("conversations"),
+      chats: readTable("chats"),
+      annotations: readTable("annotations"),
+      activities: readTable("activities"),
+      collections: readTable("collections"),
+      activeConversations: meta.activeConversations ? JSON.parse(meta.activeConversations) : {},
+      settings: meta.settings ? JSON.parse(meta.settings) : defaultSettings,
+    });
+    this._recordBaselineSnapshots(data);
+    return data;
+  }
+  _captureSnapshot() {
+    const settings = JSON.stringify(this.data.settings);
+    const activeConversations = JSON.stringify(this.data.activeConversations || {});
+    const papers = new Map();
+    const paperPages = new Map();
+    for (let position = 0; position < this.data.papers.length; position++) {
+      const paper = this.data.papers[position];
+      const key = this._keyOf(paper);
+      const { text, pages, ...meta } = paper;
+      papers.set(key, { position, payload: JSON.stringify(meta) });
+      const pagesJson = pages === undefined ? null : JSON.stringify(pages);
+      const textVal = text === undefined ? null : text;
+      paperPages.set(key, {
+        text: textVal,
+        pages: pagesJson,
+        fingerprint: `${textVal === null ? "N" : textVal.length}:${pagesJson === null ? "N" : pagesJson.length}:${contentHash(`${textVal ?? ""}\0${pagesJson ?? ""}`)}`,
+      });
+    }
+    const tables = {};
+    for (const def of ROW_TABLES) {
+      const map = new Map();
+      const rows = this.data[def.key] || [];
+      for (let position = 0; position < rows.length; position++) {
+        const row = rows[position];
+        const key = this._keyOf(row);
+        map.set(key, {
+          position,
+          payload: JSON.stringify(row),
+          extras: def.extraVal(row),
+          paperId: row.paperId ?? null,
+        });
+      }
+      tables[def.key] = map;
+    }
+    return { settings, activeConversations, papers, paperPages, tables };
+  }
+  _recordBaselineSnapshots(data) {
+    this.data = data;
+    const snap = this._captureSnapshot();
+    this._snapshots.settings = snap.settings;
+    this._snapshots.activeConversations = snap.activeConversations;
+    this._snapshots.papers = new Map([...snap.papers].map(([k, v]) => [k, `${v.position}:${v.payload}`]));
+    this._snapshots.paperPages = new Map([...snap.paperPages].map(([k, v]) => [k, v.fingerprint]));
+    for (const def of ROW_TABLES) {
+      this._snapshots[def.key] = new Map([...snap.tables[def.key]].map(([k, v]) => [k, `${v.position}:${v.payload}`]));
+    }
+  }
+  _commitSnapshot(snap) {
+    const scopes = new Set();
+    const paperIds = new Set();
+    const upsertMeta = this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
+    const upsertPaper = this.db.prepare("INSERT OR REPLACE INTO papers (id, position, payload) VALUES (?, ?, ?)");
+    const deletePaper = this.db.prepare("DELETE FROM papers WHERE id = ?");
+    const upsertPages = this.db.prepare("INSERT OR REPLACE INTO paper_pages (paper_id, text, pages) VALUES (?, ?, ?)");
+    const deletePages = this.db.prepare("DELETE FROM paper_pages WHERE paper_id = ?");
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      upsertMeta.run("schema_version", "3");
+      if (snap.settings !== this._snapshots.settings) {
+        upsertMeta.run("settings", snap.settings);
+        scopes.add("settings");
+      }
+      if (snap.activeConversations !== this._snapshots.activeConversations) {
+        upsertMeta.run("activeConversations", snap.activeConversations);
+        scopes.add("chats");
+      }
+
+      // Sync papers metadata
+      const nextPapersSnap = new Map();
+      for (const [id, entry] of snap.papers) {
+        const encoded = `${entry.position}:${entry.payload}`;
+        nextPapersSnap.set(id, encoded);
+        if (this._snapshots.papers.get(id) !== encoded) {
+          upsertPaper.run(id, entry.position, entry.payload);
+          scopes.add("papers");
+          paperIds.add(id);
+        }
+      }
+      for (const id of this._snapshots.papers.keys()) {
+        if (!nextPapersSnap.has(id)) {
+          deletePaper.run(id);
+          scopes.add("papers");
+          paperIds.add(id);
+        }
+      }
+
+      // Sync paper_pages (rarely mutates after import)
+      const nextPagesSnap = new Map();
+      for (const [id, entry] of snap.paperPages) {
+        nextPagesSnap.set(id, entry.fingerprint);
+        if (this._snapshots.paperPages.get(id) !== entry.fingerprint) {
+          upsertPages.run(id, entry.text, entry.pages);
+          scopes.add("papers");
+          paperIds.add(id);
+        }
+      }
+      for (const id of this._snapshots.paperPages.keys()) {
+        if (!nextPagesSnap.has(id)) {
+          deletePages.run(id);
+          scopes.add("papers");
+          paperIds.add(id);
+        }
+      }
+
+      // Sync normalized entity tables
+      const nextTableSnaps = {};
+      for (const def of ROW_TABLES) {
+        const prevMap = this._snapshots[def.key];
+        const nextMap = new Map();
+        const cols = ["id", ...def.extraCols, "position", "payload"];
+        const placeholders = cols.map(() => "?").join(", ");
+        const upsert = this.db.prepare(`INSERT OR REPLACE INTO ${def.table} (${cols.join(", ")}) VALUES (${placeholders})`);
+        const remove = this.db.prepare(`DELETE FROM ${def.table} WHERE id = ?`);
+        for (const [id, entry] of snap.tables[def.key]) {
+          const encoded = `${entry.position}:${entry.payload}`;
+          nextMap.set(id, encoded);
+          if (prevMap.get(id) !== encoded) {
+            upsert.run(id, ...entry.extras, entry.position, entry.payload);
+            scopes.add(def.key === "conversations" ? "chats" : def.key);
+            if (entry.paperId) paperIds.add(entry.paperId);
+          }
+        }
+        for (const id of prevMap.keys()) {
+          if (!nextMap.has(id)) {
+            remove.run(id);
+            scopes.add(def.key === "conversations" ? "chats" : def.key);
+          }
+        }
+        nextTableSnaps[def.key] = nextMap;
+      }
+
+      this.db.exec("COMMIT");
+      this._snapshots.settings = snap.settings;
+      this._snapshots.activeConversations = snap.activeConversations;
+      this._snapshots.papers = nextPapersSnap;
+      this._snapshots.paperPages = nextPagesSnap;
+      for (const def of ROW_TABLES) {
+        this._snapshots[def.key] = nextTableSnaps[def.key];
+      }
+      return { scopes: [...scopes], paperIds: [...paperIds] };
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* Already rolled back */ }
+      throw error;
+    }
   }
   async init() {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     await chmod(this.directory, 0o700);
+    const hasSqlite = existsSync(this.file);
     try {
-      this.data = JSON.parse(await readFile(this.file, "utf8"));
-      if (!Array.isArray(this.data.papers) || !Array.isArray(this.data.chats))
-        throw new Error("Invalid data schema");
-      this.data.settings = normalizeProfiles({
-        ...defaultSettings,
-        ...this.data.settings,
-      });
-      if (!Array.isArray(this.data.conversations)) {
-        this.data.conversations = [];
-        this.data.activeConversations = {};
-        const groups = new Map();
-        for (const message of this.data.chats) {
-          const key = message.paperId ? `paper:${message.paperId}` : "global";
-          let conversation = groups.get(key);
-          if (!conversation) {
-            conversation = {
-              id: randomUUID(),
-              paperId: message.paperId || null,
-              title: message.content.slice(0, 80),
-              createdAt: message.createdAt || new Date().toISOString(),
-              updatedAt: message.createdAt || new Date().toISOString(),
-            };
-            groups.set(key, conversation);
-            this.data.conversations.push(conversation);
-            this.data.activeConversations[key] = conversation.id;
-          }
-          message.conversationId = conversation.id;
-          conversation.updatedAt = message.createdAt || conversation.updatedAt;
-        }
-        this.data.version = 2;
-        await this.save();
-      }
-      this.data.activeConversations ||= {};
-      this.data.annotations ||= [];
-      this.data.activities ||= [];
-      this.data.collections ||= defaultCollections();
-      for (const conversation of this.data.conversations) conversation.kind ||= "question";
+      this.db = new DatabaseSync(this.file);
+      this._initSchema();
+      await chmod(this.file, 0o600).catch(() => {});
+    } catch {
+      throw new Error(
+        "Cannot open local SQLite data store. Preserve store.sqlite and restore a valid backup.",
+      );
+    }
+    const loaded = hasSqlite ? this._loadFromSqlite() : null;
+    if (loaded) {
+      this.data = loaded;
+      return this;
+    }
+    // Seamless lossless migration from legacy store.json if present.
+    try {
+      const legacy = JSON.parse(await readFile(this.legacyFile, "utf8"));
+      this.data = this._hydrateData(legacy);
+      await this.save();
+      return this;
     } catch (error) {
-      if (error.code !== "ENOENT")
+      if (error.code !== "ENOENT") {
+        this.close();
         throw new Error(
           "Cannot read local data store. Preserve store.json and restore a valid backup.",
         );
-      this.data = {
-        version: 2,
-        papers: [],
-        chats: [],
-        conversations: [],
-        activeConversations: {},
-        annotations: [],
-        activities: [],
-        collections: defaultCollections(),
-        settings: normalizeProfiles(defaultSettings),
-      };
-      await this.save();
+      }
     }
+    this.data = {
+      version: 3,
+      papers: [],
+      chats: [],
+      conversations: [],
+      activeConversations: {},
+      annotations: [],
+      activities: [],
+      collections: defaultCollections(),
+      settings: normalizeProfiles(defaultSettings),
+    };
+    await this.save();
     return this;
   }
   save() {
-    // Capture each snapshot before queuing; serialized atomic renames prevent torn JSON.
-    const snapshot = JSON.stringify(this.data, null, 2);
+    // Capture serialized state synchronously before queuing to prevent torn writes.
+    const snap = this._captureSnapshot();
     this.queue = this.queue
       .catch(() => {})
       .then(async () => {
-        const temporary = `${this.file}.${randomUUID()}.tmp`;
-        await writeFile(temporary, snapshot, { mode: 0o600 });
-        await rename(temporary, this.file);
+        if (!this.db) throw new Error("Local data store is closed.");
+        const change = this._commitSnapshot(snap);
+        await chmod(this.file, 0o600).catch(() => {});
+        if (change.scopes.length) {
+          this.onChange?.(change);
+        }
       });
     return this.queue;
+  }
+  close() {
+    if (this.db) {
+      try { this.db.close(); } catch { /* Ignore close errors */ }
+      this.db = null;
+    }
   }
   paper(id) {
     return this.data.papers.find((paper) => paper.id === id);
@@ -132,9 +452,7 @@ export class Store {
   publicSettings() {
     const sanitize = (profile) => {
       const { apiKey, profiles: _profiles, disabledProfiles: _disabledProfiles, ...settings } = profile;
-      const local = ["localhost", "127.0.0.1", "[::1]"].includes(
-        new URL(settings.baseUrl).hostname,
-      );
+      const local = isLocalBaseUrl(settings.baseUrl);
       return {
         ...settings,
         apiKeyConfigured: Boolean(apiKey),

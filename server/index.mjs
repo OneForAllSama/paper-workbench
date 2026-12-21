@@ -1,5 +1,6 @@
 import {libraryMatcher} from '../shared/library-match.mjs';
-import {cMapUrl} from './pdf-cmaps.mjs';
+import {cMapUrl, standardFontDataUrl, wasmUrl} from './pdf-cmaps.mjs';
+import {createEventHub} from './events.mjs';
 import {registerWorkspaceBackup} from './workspace-backup.mjs';
 import {registerDemoWorkspace} from './demo-workspace.mjs';
 import {registerMetadataRoutes} from './metadata-routes.mjs';
@@ -32,6 +33,7 @@ import { Ingestor, arxivId, searchArxiv } from "./ingest.mjs";
 import {
   validateSettings,
   callModel,
+  listProviderModels,
   generateReport,
   answerQuestion,
   canUseModel,
@@ -77,7 +79,10 @@ export async function createApp({
   download = secureDownload,
   fetchImpl,
 } = {}) {
-  const store = await new Store(path.resolve(dataDir)).init();
+  const events = createEventHub();
+  const store = await new Store(path.resolve(dataDir), {
+    onChange: (detail) => events.publish(detail),
+  }).init();
   const usage = await new UsageLedger(store.directory).init();
   const ingestor = new Ingestor(store.directory, download);
   const app = express();
@@ -108,13 +113,17 @@ export async function createApp({
   const searchCache = new Map();
   app.disable("x-powered-by");
   app.locals.store = store;
+  app.locals.events = events;
   app.use((request, response, next) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("X-Frame-Options", "DENY");
+    const rawHost = request.headers.host;
+    if (typeof rawHost !== "string" || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(rawHost))
+      return next(new ApiError("Only local hostnames are allowed.", 403));
     let host;
     try {
-      host = new URL(`http://${request.headers.host}`);
+      host = new URL(`http://${rawHost}`);
     } catch {
       return next(new ApiError("Invalid request host.", 403));
     }
@@ -127,10 +136,11 @@ export async function createApp({
       } catch {
         return next(new ApiError("Untrusted request origin.", 403));
       }
+      const allowedPorts = [host.port, "4318", ...(process.env.PAPER_WORKBENCH_DEV === "1" ? ["5173"] : [])];
       if (
         !localHost(origin.hostname) ||
         !["http:", "https:"].includes(origin.protocol) ||
-        ![host.port, "5173", "4318"].includes(origin.port)
+        !allowedPorts.includes(origin.port)
       )
         return next(new ApiError("Untrusted request origin.", 403));
     }
@@ -145,8 +155,11 @@ export async function createApp({
       response.setHeader("Cache-Control", "no-store");
     next();
   });
-  // Serve only the locally installed PDF.js character maps, including in Vite via /api.
+  // Serve only locally installed PDF.js assets (CMaps, Standard-14 fonts, WASM).
   app.use('/api/pdf-cmaps', express.static(cMapUrl, {dotfiles:'deny', index:false, redirect:false}));
+  app.use('/api/pdf-standard-fonts', express.static(standardFontDataUrl, {dotfiles:'deny', index:false, redirect:false}));
+  app.use('/api/pdf-wasm', express.static(wasmUrl, {dotfiles:'deny', index:false, redirect:false}));
+  app.get('/api/events', (request, response) => events.attach(request, response));
   await registerDemoWorkspace(app);
   // Only this local source-bound image route accepts a larger JSON payload.
   app.use("/api/papers/:id/figures/:figureId/analyze", express.json({ limit: "6mb" }));
@@ -286,11 +299,31 @@ export async function createApp({
     }),
   );
   app.post(
+    "/api/settings/models",
+    wrap(async (request, response) => {
+      const result = await listProviderModels(
+        request.body || {},
+        store.data.settings,
+        { fetchImpl },
+      );
+      response.json({ ok: true, ...result });
+    }),
+  );
+  app.post(
     "/api/settings/test",
     wrap(async (request, response) => {
       const settings = validateSettings(
         request.body || {},
         store.data.settings,
+      );
+      const thinkingBudget =
+        settings.provider === "anthropic" &&
+        Number.isInteger(settings.extraBody?.thinking?.budget_tokens)
+          ? settings.extraBody.thinking.budget_tokens
+          : 0;
+      const probeMaxTokens = Math.min(
+        settings.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS,
+        Math.max(2048, thinkingBudget + 1024),
       );
       const content = await callModel(
         settings,
@@ -302,7 +335,7 @@ export async function createApp({
         ],
         // Reasoning providers may count internal reasoning toward this limit.
         // A 30-token probe can fail before producing even a short confirmation.
-        { fetchImpl, maxTokens: Math.min(settings.maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS, 2048) },
+        { fetchImpl, maxTokens: probeMaxTokens },
       );
       response.json({ ok: true, message: content, model: settings.model });
     }),
@@ -469,6 +502,9 @@ export async function createApp({
     "/api/papers/:id",
     wrap(async (request, response) => {
       const paper = paperById(request.params.id);
+      const runningReport = reportControllers.get(paper.id);
+      if (runningReport) runningReport.abort();
+      const removedChats = store.data.chats.filter((item) => item.paperId === paper.id);
       store.data.papers = store.data.papers.filter(
         (item) => item.id !== paper.id,
       );
@@ -483,10 +519,24 @@ export async function createApp({
       store.data.activities = store.data.activities.filter((item) => item.paperId !== paper.id);
       delete store.data.activeConversations[conversationKey(paper.id)];
       await store.save();
-      if (paper.filePath)
+      if (paper.filePath && !store.data.papers.some((item) => item.filePath === paper.filePath))
         await unlink(path.join(store.directory, paper.filePath)).catch(
           () => {},
         );
+      const liveImageIds = new Set(
+        store.data.chats.flatMap((message) => (message.images || []).map((image) => image.id)),
+      );
+      const orphanedImages = new Map();
+      for (const message of removedChats) {
+        for (const image of message.images || []) {
+          if (image?.id && !liveImageIds.has(image.id)) orphanedImages.set(image.id, image);
+        }
+      }
+      for (const image of orphanedImages.values()) {
+        try {
+          await unlink(chatImagePath(store.directory, image)).catch(() => {});
+        } catch { /* Ignore invalid legacy image references */ }
+      }
       response.json({ ok: true });
     }),
   );
@@ -606,10 +656,10 @@ export async function createApp({
       catch { throw new ApiError("The source figure changed while it was being analyzed. Retry using the current crop.", 409); }
       if (fingerprint !== input.sourceFingerprint) throw new ApiError("The source figure changed while it was being analyzed.", 409);
       const evidence = visualEvidenceRecord(input, markdown, language, selected);
-      paper.visualEvidence ||= [];
-      paper.visualEvidence.push(evidence);
+      current.visualEvidence ||= [];
+      current.visualEvidence.push(evidence);
       await store.save();
-      response.json({ evidence, paper: publicPaper(paper) });
+      response.json({ evidence, paper: publicPaper(current) });
     } finally { visionJobs.delete(paper.id); }
   }));
   app.patch("/api/papers/:id/visual-evidence/:evidenceId", wrap(async (request, response) => {
@@ -1242,7 +1292,7 @@ export async function createApp({
     await store.save();
     const hasQuestionText = typeof target.questionText === "string" && target.questionText.trim() && target.questionText.length <= 12000;
     response.status(201).json({
-      conversation, conversationId: conversation.id, messages: copies,
+      conversation, conversationId: conversation.id, messages: copies.map(presentChatMessage),
       draft: { message: hasQuestionText ? target.questionText : target.content, metadata: metadata || null, verbatim: !hasQuestionText, ...(target.images?.length?{images:(await hydrateChatImages(store.directory,[target],true))[0].images}:{} ) },
     });
   }));
@@ -1293,7 +1343,9 @@ export async function createApp({
       const image=store.data.chats.flatMap(message=>message.images||[]).find(image=>image.id===request.params.id);
       if(!image)throw new ApiError("Image not found.",404);
       response.set({"Content-Type":image.mimeType,"X-Content-Type-Options":"nosniff","Cache-Control":"private, max-age=3600","Content-Security-Policy":"default-src 'none'"});
-      response.sendFile(chatImagePath(store.directory,image));
+      response.sendFile(chatImagePath(store.directory,image), (error) => {
+        if (error && !response.headersSent) next(new ApiError("Image not found.", 404));
+      });
     }catch(error){next(error);}
   });
   app.post(
@@ -1365,12 +1417,13 @@ export async function createApp({
         : await hydrateChatImages(store.directory,conversationMessages(conversationId),settings.modelCapabilities?.[settings.model]==="vision");
       const controller = new AbortController();
       const disconnected = () => { if (!response.writableEnded) controller.abort(); };
-      const emit = event => { if (!response.destroyed) response.write(`data: ${JSON.stringify(event)}\n\n`); };
+      const emit = event => { if (!response.writableEnded && !response.destroyed) response.write(`data: ${JSON.stringify(event)}\n\n`); };
       let heartbeat;
+      response.on("close", disconnected);
       if (stream) {
         response.status(200).set({"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-cache, no-transform","X-Accel-Buffering":"no"});
-        response.flushHeaders(); response.on("close", disconnected);
-        heartbeat = setInterval(() => { if (!response.destroyed) response.write(": heartbeat\n\n"); }, 15000);
+        response.flushHeaders();
+        heartbeat = setInterval(() => { if (!response.writableEnded && !response.destroyed) response.write(": heartbeat\n\n"); }, 15000);
       }
       try {
         const answer = await answerQuestion(
@@ -1378,7 +1431,7 @@ export async function createApp({
           message.trim(),
           previous,
           settings,
-          { fetchImpl, dataDir:store.directory, images, metadata, forceExtractive: processing === "extractive", webSearch, download, ...(stream ? {onEvent:emit,signal:controller.signal} : {}) },
+          { fetchImpl, dataDir:store.directory, images, metadata, forceExtractive: processing === "extractive", webSearch, download, signal:controller.signal, ...(stream ? {onEvent:emit} : {}) },
         );
         if (controller.signal.aborted) throw new ApiError("The client disconnected. No incomplete answer was saved.", 499);
         if (paperId && !store.paper(paperId))
@@ -1387,6 +1440,11 @@ export async function createApp({
             409,
           );
         const savedImages=await saveChatImages(store.directory,images);
+        if (paperId && !store.paper(paperId))
+          throw new ApiError(
+            "The paper was deleted while answering this question.",
+            409,
+          );
         const userMessage = {
           id: randomUUID(),
           role: "user",
@@ -1479,7 +1537,11 @@ if (entry && (path.resolve(entry) === modulePath || await realpath(entry).catch(
   const server = app.listen(port, "127.0.0.1", () =>
     console.log(`Paper Workbench available at http://127.0.0.1:${port}`),
   );
-  server.requestTimeout = 300000;
+  server.requestTimeout = 0;
+  server.on("close", () => {
+    app.locals.events?.close();
+    app.locals.store?.close();
+  });
   server.on("error", (error) => {
     console.error(
       `Server could not start (${error.code || "unknown error"}). Check that the port is available.`,

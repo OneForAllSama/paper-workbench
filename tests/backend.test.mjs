@@ -239,16 +239,13 @@ test("web import, extraction, local search, favorite, report, chat and persisten
     (await api(`/api/chats?paperId=${paper.id}`)).data.messages.length,
     2,
   );
-  const persisted = JSON.parse(
-    await readFile(path.join(directory, "store.json"), "utf8"),
-  );
-  assert.equal(persisted.papers[0].favorite, true);
-  assert.equal(persisted.chats.length, 2);
+  const reopened = await createApp({ dataDir: directory });
+  assert.equal(reopened.locals.store.data.papers[0].favorite, true);
+  assert.equal(reopened.locals.store.data.chats.length, 2);
   assert.equal(
-    (await stat(path.join(directory, "store.json"))).mode & 0o777,
+    (await stat(path.join(directory, "store.sqlite"))).mode & 0o777,
     0o600,
   );
-  const reopened = await createApp({ dataDir: directory });
   assert.equal(reopened.locals.store.paper(paper.id).report.mode, "extractive");
   assert.equal(
     (await api(`/api/papers/${paper.id}`, { method: "DELETE" })).status,
@@ -742,11 +739,9 @@ test("legacy chat records migrate without losing messages", async (t) => {
   assert.equal(messages.messages[0].content, "Legacy question");
   assert.ok(messages.conversationId);
   assert.equal((await api("/api/conversations")).data.conversations.length, 1);
-  assert.equal(
-    JSON.parse(await readFile(path.join(directory, "store.json"), "utf8"))
-      .version,
-    2,
-  );
+  const migrated = await createApp({ dataDir: directory });
+  assert.equal(migrated.locals.store.data.version, 3);
+  assert.equal(migrated.locals.store.data.chats[0].content, "Legacy question");
 });
 
 test("an in-flight answer stays in its original conversation when a new chat is opened", async (t) => {
@@ -2226,7 +2221,7 @@ test("OpenAI vision sends local crop pixels to the independent model and records
   assert.equal(calls[0].body.messages[1].content[1].image_url.url, `data:image/png;base64,${visionPng}`);
   assert.match(calls[0].body.messages[0].content, /actual supplied PDF figure crop image/);
   assert.ok(!JSON.stringify(analyzed.data).includes(visionPng));
-  assert.ok(!(await readFile(path.join(directory, "store.json"), "utf8")).includes(visionPng));
+  assert.ok(!(await readFile(path.join(directory, "store.sqlite"))).includes(Buffer.from(visionPng)));
   const included = await api(`/api/papers/${paper.id}/visual-evidence/${evidence.id}`, { method: "PATCH", body: { excluded: false } });
   assert.equal(included.status, 200); assert.equal(included.data.evidence.modelUnverified, true);
   const generated = await api(`/api/papers/${paper.id}/report`, { method: "POST", body: { adversarial: false, style: "quick" } });
@@ -3554,7 +3549,7 @@ for(const provider of ['openai','anthropic']) test(`chat image pixels survive to
  assert.equal(first.data.message.source.pixelsProvided,true);
  const saved=first.data.userMessage.images[0];assert.ok(saved.url.startsWith('/api/chat-images/'));assert.equal(saved.data,undefined);
  const pixels=await fetch(base+saved.url);assert.equal(pixels.status,200);assert.deepEqual(Buffer.from(await pixels.arrayBuffer()),Buffer.from(visionPng,'base64'));
- const store=JSON.parse(await readFile(path.join(directory,'store.json'),'utf8'));assert.ok(!JSON.stringify(store.chats).includes(visionPng),'Image bytes stay out of the main store');
+ const persistedStore=await createApp({dataDir:directory});assert.ok(!JSON.stringify(persistedStore.locals.store.data.chats).includes(visionPng),'Image bytes stay out of the main store');
  const follow=await api('/api/chat',{method:'POST',body:{message:'What else is visible?',processing:'api',conversationId:first.data.conversationId}});
  assert.equal(follow.status,200);assert.equal(follow.data.message.source.attachedImageCount,1);
  const branch=await api(`/api/conversations/${first.data.conversationId}/branch`,{method:'POST',body:{paperId:null,messageId:first.data.userMessage.id,action:'retry'}});

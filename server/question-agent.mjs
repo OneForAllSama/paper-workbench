@@ -45,19 +45,20 @@ function publicLink(input, base, depth = 0) {
 }
 
 export async function searchPublicWeb(query, { download = secureDownload, fetchImpl = modelFetch,
-  env = process.env } = {}) {
+  env = process.env, signal } = {}) {
   const provider = env.PAPER_WORKBENCH_SEARCH_PROVIDER || (env.TAVILY_API_KEY ? 'tavily' : 'duckduckgo');
   if (provider === 'duckduckgo') {
     const url = new URL('https://html.duckduckgo.com/html/');
     url.searchParams.set('q', query.trim());
-    const result = await download(url.href, { maxBytes: 1000000, timeout: 15000 });
+    const result = await download(url.href, { maxBytes: 1000000, timeout: 15000, signal });
     return { provider: 'DuckDuckGo', results: parseWebSearch(result.buffer.toString('utf8')) };
   }
   if (provider !== 'tavily') throw new ApiError('Unknown web search provider; configure tavily or duckduckgo.');
   if (!env.TAVILY_API_KEY) throw new ApiError('Set TAVILY_API_KEY in the untracked .env file and restart the server to enable Tavily search.');
   let response;
   try {
-    response = await fetchImpl('https://api.tavily.com/search', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+    const timeout = AbortSignal.timeout(15000);
+    response = await fetchImpl('https://api.tavily.com/search', { method: 'POST', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.TAVILY_API_KEY}` },
       body: JSON.stringify({ query, max_results: 5, search_depth: 'basic', include_answer: false, include_raw_content: false }) });
   } catch { throw new ApiError('Could not connect to the web search provider.', 502); }
@@ -102,7 +103,13 @@ function validateArgs(name, input) {
 }
 
 export function createQuestionToolbox({ papers, webSearch = false, question = '', download = secureDownload, search = searchPublicWeb, dataDir, vision = false, renderImage = renderPdfImage, signal }) {
-  const allowedUrls = new Set((question.match(/https?:\/\/[^\s<>"）)]+/g) || []).map(url => publicLink(url.replace(/[.,;!?，。；：]+$/, ''))).filter(Boolean));
+  const allowedUrls = new Set((question.match(/https?:\/\/[^\s<>"）]+/g) || []).map(raw => {
+    let cleaned = raw.replace(/[.,;!?，。；：]+$/, '');
+    while (cleaned.endsWith(')') && (cleaned.match(/\(/g)?.length || 0) < (cleaned.match(/\)/g)?.length || 0)) {
+      cleaned = cleaned.slice(0, -1);
+    }
+    return publicLink(cleaned);
+  }).filter(Boolean));
   const webCache = new Map();
   return async function execute(name, input, allowance = QUESTION_TOOL_CHARACTER_BUDGET) {
     const args = validateArgs(name, input);
@@ -145,7 +152,7 @@ export function createQuestionToolbox({ papers, webSearch = false, question = ''
       return result;
     }
     if (name === 'search_web') {
-      const { provider, results } = await search(args.query, { download });
+      const { provider, results } = await search(args.query, { download, signal });
       results.forEach(item => allowedUrls.add(item.url));
       return { provider, query: args.query, coverage: 'search snippets only; webpages have not yet been read', results };
     }
@@ -153,7 +160,7 @@ export function createQuestionToolbox({ papers, webSearch = false, question = ''
     if (!allowedUrls.has(url)) throw new ApiError('Read only URLs from search results or the current user question.');
     let page = webCache.get(url);
     if (!page) {
-      const remote = await download(url, { maxBytes: 2000000, timeout: 15000 });
+      const remote = await download(url, { maxBytes: 2000000, timeout: 15000, signal });
       if (!/text\/(?:html|plain)|application\/xhtml\+xml/i.test(remote.contentType)) throw new ApiError('This URL is not a readable HTML/text webpage. Import PDFs into the library instead.');
       const $ = load(remote.buffer.toString('utf8'));
       $('script,style,noscript,nav,header,footer,form,svg').remove();

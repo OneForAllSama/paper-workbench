@@ -25,11 +25,22 @@ function configuredProxy(url) {
   if (
     bypass.some((rule) => {
       if (rule === "*") return true;
-      const [host, port] = rule.replace(/^\./, "").split(":");
+      const cleaned = rule.replace(/^\./, "");
+      let host = cleaned, port = "";
+      if (cleaned.startsWith("[")) {
+        const end = cleaned.indexOf("]");
+        if (end > 0) {
+          host = cleaned.slice(1, end);
+          port = cleaned[end + 1] === ":" ? cleaned.slice(end + 2) : "";
+        }
+      } else if (cleaned.indexOf(":") === cleaned.lastIndexOf(":") && cleaned.includes(":")) {
+        [host, port] = cleaned.split(":");
+      }
+      const normalizedHost = hostname.replace(/^\[|\]$/g, "");
       return (
         (!port ||
           port === (url.port || (url.protocol === "https:" ? "443" : "80"))) &&
-        (hostname === host || hostname.endsWith(`.${host}`))
+        (normalizedHost === host || normalizedHost.endsWith(`.${host}`))
       );
     })
   )
@@ -127,10 +138,15 @@ async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
     addresses[0].family === 6
       ? `[${addresses[0].address}]`
       : addresses[0].address;
-  const agent = new ProxyAgent({
-    uri: proxy,
-    requestTls: { servername: url.hostname },
-  });
+  let agent;
+  try {
+    agent = new ProxyAgent({
+      uri: proxy,
+      requestTls: { servername: url.hostname },
+    });
+  } catch {
+    throw new ApiError("Invalid network proxy configuration.", 502);
+  }
   try {
     const result = await proxyRequest(target, {
       dispatcher: agent,
@@ -187,8 +203,14 @@ async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
 
 export function isPublicAddress(input) {
   let address = input.toLowerCase().replace(/^\[|\]$/g, "");
-  if (net.isIPv6(address))
-    address = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  if (address.includes("%")) return false;
+  if (net.isIPv6(address)) {
+    try {
+      address = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+    } catch {
+      return false;
+    }
+  }
   if (address.startsWith("::ffff:")) {
     const mapped = address.slice(7);
     if (net.isIPv4(mapped)) return isPublicAddress(mapped);
@@ -215,7 +237,7 @@ export function isPublicAddress(input) {
       a >= 224 ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99))) ||
+      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
       (a === 100 && b >= 64 && b <= 127) ||
       (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
       (a === 203 && b === 0 && c === 113)
@@ -247,7 +269,7 @@ export async function validatePublicUrl(input, lookup = publicLookup) {
     url.password
   )
     throw new ApiError("Only HTTP(S) URLs without credentials are supported.");
-  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
   if (
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
@@ -321,10 +343,11 @@ export async function secureDownload(
                   "application/pdf,application/atom+xml,text/html,text/plain;q=0.9,*/*;q=0.1",
                 "accept-encoding": "identity",
               },
-              // Pin the validated IP so a second DNS resolution cannot rebind to a private host.
+              // Pin validated public IPs so a second DNS resolution cannot rebind to a private host,
+              // while retaining all validated dual-stack addresses for IPv6->IPv4 fallback.
               lookup: (_hostname, options, callback) =>
                 options?.all
-                  ? callback(null, [address])
+                  ? callback(null, addresses)
                   : callback(null, address.address, address.family),
             },
             (response) => {
@@ -396,7 +419,11 @@ export async function secureDownload(
     if ("redirect" in result) {
       if (!result.redirect)
         throw new ApiError("Source returned an invalid redirect.", 502);
-      current = new URL(result.redirect, current).href;
+      try {
+        current = new URL(result.redirect, current).href;
+      } catch {
+        throw new ApiError("Source returned an invalid redirect.", 502);
+      }
     } else return result;
   }
   throw new ApiError("Source redirected too many times.", 502);

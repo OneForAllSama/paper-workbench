@@ -45,7 +45,9 @@ for (const provider of ['openai', 'anthropic']) test(`${provider} forwards 64K a
     assert.equal(calls.length, 8);
     assert.deepEqual(calls.map(c => c.max_tokens), Array(8).fill(budget ?? 65536));
     for (const call of calls) {
-      const system = provider === 'anthropic' ? call.system : call.messages.find(m => m.role === 'system')?.content || '';
+      const system = provider === 'anthropic'
+        ? (Array.isArray(call.system) ? call.system.map(part => part.text || '').join('\n') : call.system || '')
+        : call.messages.find(m => m.role === 'system')?.content || '';
       assert.doesNotMatch(system, /\b\d[\d,]*(?:[–-]\d[\d,]*)?\s+(?:Chinese characters|English words|words)\b/i);
     }
   }

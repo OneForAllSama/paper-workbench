@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type CSSProperties } from "react";
 import { MessageSquare } from "lucide-react";
 import {
   annotationColors,
@@ -38,6 +38,13 @@ export default function AnnotationLayer({
   const current = useRef<InkStroke | null>(null);
   const [preview, setPreview] = useState<InkStroke | null>(null);
   const pointer = useRef<number | null>(null);
+  useEffect(() => {
+    if (!drawing) {
+      current.current = null;
+      pointer.current = null;
+      setPreview(null);
+    }
+  }, [drawing]);
   const markers = annotations.filter(
     (annotation) =>
       annotation.body ||
@@ -207,7 +214,14 @@ export default function AnnotationLayer({
             current.current = null;
             pointer.current = null;
             setPreview(null);
-            event.currentTarget.releasePointerCapture(event.pointerId);
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }
+          }}
+          onLostPointerCapture={() => {
+            current.current = null;
+            pointer.current = null;
+            setPreview(null);
           }}
           onPointerCancel={() => {
             current.current = null;

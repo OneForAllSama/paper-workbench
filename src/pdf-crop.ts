@@ -36,6 +36,8 @@ export async function cropPdfToPng(
     useSystemFonts: true,
     cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
     cMapPacked: true,
+    standardFontDataUrl: `${window.location.origin}/api/pdf-standard-fonts/`,
+    wasmUrl: `${window.location.origin}/api/pdf-wasm/`,
   });
   const abort = () => {
     void task.destroy().catch(() => {});

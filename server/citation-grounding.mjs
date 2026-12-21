@@ -14,7 +14,16 @@ function unique(source,quote) {
 }
 // Compaction may repair PDF word wrapping, but must never join distinct values.
 const numbers=text=>Array.from(normalize(text).matchAll(numberToken),m=>m[0].replace(/\s/g,'')).join('|');
-const titleSyntax=quote=>` "${quote.replace(/(\p{L})[-\u2010\u2011]\s*\n\s*(?=\p{L})/gu,'$1').replace(/&/g,'&amp;').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\s+/g,' ')}"`;
+const titleSyntax=(quote,inTable=false)=>{
+ const escaped=quote.replace(/(\p{L})[-\u2010\u2011]\s*\n\s*(?=\p{L})/gu,'$1').replace(/&/g,'&amp;').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\s+/g,' ');
+ return ` "${inTable?escaped.replace(/\|/g,'&#124;'):escaped}"`;
+};
+const isTableLine=(markdown,offset)=>{
+ const lineStart=markdown.lastIndexOf('\n',Math.max(0,offset-1))+1;
+ const lineEnd=markdown.indexOf('\n',offset);
+ const line=markdown.slice(lineStart,lineEnd<0?markdown.length:lineEnd).trim();
+ return line.startsWith('|')&&line.endsWith('|');
+};
 
 /** Locate only real prose bindings; never rewrite code, math, images or external URLs. */
 export function citationTargets(markdown){
@@ -90,7 +99,7 @@ export async function groundCitations(markdown,paper,{call,budget=1_000_000,onPr
    const found=compact.indexOf(query);
    if(query.length>=24&&found>=0&&compact.indexOf(query,found+1)<0){
     const quote=raw.slice(index.starts[positions[found]],index.ends[positions[found+query.length-1]]);
-    if(quote.length<=500&&numbers(quote)===numbers(target.title)&&unique(raw,quote)){target.title=quote;edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(quote)})`});repaired++;}
+    if(quote.length<=500&&numbers(quote)===numbers(target.title)&&unique(raw,quote)){target.title=quote;edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(quote,isTableLine(markdown,target.start))})`});repaired++;}
    }
   }
   if(target.title&&target.title.length<=500&&unique(byPage.get(target.page),target.title)){
@@ -98,7 +107,7 @@ export async function groundCitations(markdown,paper,{call,budget=1_000_000,onPr
    const enclosing=existingPassages.filter(p=>p.page===target.page&&unique(p.text,target.title));
    if(enclosing.length===1&&normalize(enclosing[0].text)!==normalize(target.title)){
     const prior=edits.findIndex(e=>e.id===target.id);if(prior>=0)edits.splice(prior,1);
-    edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(enclosing[0].text)})`});expanded++;
+    edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(enclosing[0].text,isTableLine(markdown,target.start))})`});expanded++;
    }
    continue;
   }
@@ -129,7 +138,7 @@ export async function groundCitations(markdown,paper,{call,budget=1_000_000,onPr
     // Re-check in case a caller supplied mutable source objects.
     if(!unique(byPage.get(target.page),passage.text))continue;
     const existing=edits.findIndex(edit=>edit.id===target.id);if(existing>=0)edits.splice(existing,1);
-    edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(passage.text)})`});stats.added++;
+    edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(passage.text,isTableLine(markdown,target.start))})`});stats.added++;
    }
    stats.pageOnly-=stats.added;
   }catch(error){if(signal?.aborted)throw error;stats.status='unavailable';stats.failureReason=error instanceof ApiError?'provider-error':'invalid-bindings';if(error instanceof ApiError)stats.error=error.message;}

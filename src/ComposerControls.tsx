@@ -33,7 +33,7 @@ export function ReasoningControl({settings,onSettings,disabled,persist=true}:{se
  const label=(level:string)=>control?.offValues?.includes(level)?t('关闭','Off'):({none:t('关闭','Off'),default:t('默认','Default'),minimal:t('最少','Minimal'),low:t('低','Low'),medium:t('中','Medium'),high:t('高','High'),xhigh:t('很高','Extra high'),max:t('最高','Maximum'),off:t('关闭','Off'),on:t('开启','On')})[level]||level;
  async function save(value:string){
   if(!control||value===control.value||disabled||committing.current)return;
-  committing.current=true;setError('');let ok=false;
+  committing.current=true;setError('');let ok=false,specificError='';
   try{
    if(!persist){
     const model=control.kind==='variants'?control.models![value]:settings.model;
@@ -42,8 +42,8 @@ export function ReasoningControl({settings,onSettings,disabled,persist=true}:{se
     onSettings({...settings,...profile,profiles:settings.profiles?.map(p=>p.id===settings.activeProfileId?{...p,model:profile.model,modelReasoning:profile.modelReasoning}:p)});ok=true;
    }
    else if(control.kind==='variants')ok=await selectWorkspaceModel(settings.activeProfileId||'default',control.models![value],onSettings);
-   else {const config=active.modelReasoning?.[settings.model]||{protocol:control.protocol!,levels:control.levels.filter(level=>level!=='default'),value:'default'};const result=await writeWorkspaceSettings(()=>api<Settings>('/settings',{method:'PUT',body:JSON.stringify({modelReasoning:{...active.modelReasoning,[settings.model]:{...config,value}}})}),onSettings);ok=result.ok;if(!result.ok&&result.error)setError(result.error);}
-   if(!ok){setDraft(control.value);setError(t('思考设置未保存，请重试。','Reasoning setting was not saved. Try again.'));}
+   else {const config=active.modelReasoning?.[settings.model]||{protocol:control.protocol!,levels:control.levels.filter(level=>level!=='default'),value:'default'};const result=await writeWorkspaceSettings(()=>api<Settings>('/settings',{method:'PUT',body:JSON.stringify({modelReasoning:{...active.modelReasoning,[settings.model]:{...config,value}}})}),onSettings);ok=result.ok;if(!result.ok&&result.error)specificError=result.error;}
+   if(!ok){setDraft(control.value);setError(specificError||t('思考设置未保存，请重试。','Reasoning setting was not saved. Try again.'));}
   }finally{committing.current=false;}
  }
  if(!control)return <section className="composer-reasoning is-unconfirmed" title={t('尚未确认此接口的思考等级。可在模型菜单中管理参数。','Reasoning levels are unverified for this endpoint. Configure them in the model menu.')}><header><span><BrainCircuit size={15}/>{t('思考强度','Reasoning effort')}</span><b>{t('未确认','Unverified')}</b></header><input type="range" disabled aria-label={t('思考等级未确认','Reasoning levels unverified')} min={0} max={1} value={0}/></section>;

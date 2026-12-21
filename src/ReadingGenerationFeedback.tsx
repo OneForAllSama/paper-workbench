@@ -64,8 +64,9 @@ export function InteractiveGenerationConfirm({settings,onCancel,onConfirm,kind='
   const title=useId(),description=useId();
   useEffect(()=>{
     const previous=document.activeElement as HTMLElement|null;
-    dialog.current?.showModal();
-    return ()=>previous?.focus();
+    const node=dialog.current;
+    if(node&&!node.open)node.showModal?.();
+    return ()=>{if(node?.open)node.close?.();previous?.focus();};
   },[]);
   return <dialog className="reading-generation-confirm" ref={dialog} aria-labelledby={title} aria-describedby={description} onCancel={event=>{event.preventDefault();if(!busy)onCancel();}}>
     <h3 id={title}>{kind==='metadata'?t('提取作者与原始摘要？','Extract authors and original abstracts?'):kind==='citations'?t('补全原文定位？','Locate original source passages?'):t('生成互动导读？','Generate an interactive reading?')}</h3>
@@ -76,7 +77,7 @@ export function InteractiveGenerationConfirm({settings,onCancel,onConfirm,kind='
           {profiles.map(profile=><optgroup key={profile.id} label={profile.name}>{profile.models.map(model=><option key={model} value={JSON.stringify([profile.id,model])}>{model}</option>)}</optgroup>)}
         </select>
       </label>
-      <ReasoningControl settings={draftSettings} onSettings={value=>{setDraftSettings(value);setSelection(JSON.stringify([value.activeProfileId,value.model]));}} disabled={busy} persist={false}/>
+      <ReasoningControl settings={draftSettings} onSettings={value=>{setDraftSettings(value);setSelection(JSON.stringify([value.activeProfileId||profiles[0].id,value.model]));}} disabled={busy} persist={false}/>
       <p>{kind==='metadata'?t('模型和等级仅用于本次提取，不改变助手设置。','Model and effort apply only to this extraction; assistant settings stay unchanged.'):t('确认后保存模型与思考等级；取消不会更改当前设置。','Model and reasoning choices are saved on confirmation; cancelling keeps the current settings.')}</p>
       <p>{kind==='metadata'?t(`读取 ${paperCount} 篇论文的前两页文字与图片，每篇最多调用一次模型。作者和摘要先展示为候选，核对后再应用；不改已有解读和笔记。优先选择支持图像的模型。`,`Reads text and images from the first two pages of ${paperCount} ${paperCount===1?'paper':'papers'}, with at most one model call per paper. Review extracted candidates before applying them; readings and notes are preserved. A vision-capable model is recommended.`):kind==='citations'?t('必要时最多调用一次模型，为关键文字结论选择对应页的原文片段，只补引用链接，不改正文。找到可定位片段后另存新版本，保留原版；图表或跨段综合引用可继续保留页码。','At most one model call selects original passages from the cited pages when needed. Only citation links change; the prose stays intact. Successful enhancements create a new version and preserve the original. Visual evidence and cross-paragraph synthesis may keep page-only citations.'):t('根据当前解读生成概念卡、图表解读与自测题，保留原版。格式校验失败时可能额外调用一次模型修复。','Creates concept cards, figure explanations and self-checks from this reading, preserving the original. Invalid output may require one additional model call for format repair.')}</p>
     </div>
