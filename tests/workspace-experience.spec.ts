@@ -46,6 +46,46 @@ for(const locale of ['zh','en'])test(`known selection errors are local in ${loca
   expect(f.calls.filter(c=>c.path.endsWith('/assist'))).toHaveLength(3);
   expect(f.calls.some(c=>c.path==='/chat'||c.path==='/chats/new')).toBeFalsy();
 });
+test('overview controls stay clear of the research sidebar while resizing and scrolling', async ({page}, info) => {
+  await setup(page);
+  await page.goto('/zh/?paper=layout-paper');
+  const toolbar = page.locator('.paper-toolbar');
+  const details = page.locator('.paper-details');
+  const notes = toolbar.getByTitle('笔记与批注', {exact:true});
+  const assistant = toolbar.getByTitle('切换助手', {exact:true});
+  const mobile = info.project.name === 'mobile';
+  await expect(notes).toBeVisible();
+  const widths = mobile ? [320, 390] : [861, 1024, 1199, 1200, 1600, 1920, 1728];
+  for (const width of widths) {
+    await page.setViewportSize({width, height: 800});
+    if (mobile) {
+      await expect(details).toBeHidden();
+    } else {
+      await expect(details).toBeVisible();
+      const bar = (await toolbar.boundingBox())!;
+      const sidebar = (await details.boundingBox())!;
+      expect(bar.x + bar.width, 'toolbar at ' + width).toBeLessThanOrEqual(sidebar.x);
+    }
+    await notes.click({trial:true});
+    await assistant.click({trial:true});
+  }
+  await page.locator('.paper-summary').dispatchEvent('pointerdown');
+  await page.evaluate(() => window.scrollTo(0, 600));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+  await expect(notes).toBeInViewport();
+  await notes.click();
+  await expect(page.locator('.notebook-panel')).toBeVisible();
+  await page.getByRole('button', {name:'关闭笔记', exact:true}).click();
+  await assistant.click();
+  await expect(page.getByTestId('assistant-dock')).toBeVisible();
+  await page.getByRole('button', {name:'关闭助手', exact:true}).click();
+  await toolbar.getByRole('tab', {name:'论文', exact:true}).click();
+  await expect(page.locator('[data-pdf-page="1"] canvas').first()).toBeVisible();
+  await expect(details).toBeHidden();
+  await notes.click({trial:true});
+  await assistant.click({trial:true});
+});
+
 test('assistant layout and width are restored before overview anchor recovery, and explicit closing persists',async({page},info)=>{
   test.skip(info.project.name==='mobile','Desktop layout reserves reading width; mobile overlay is verified separately.');
   await setup(page);

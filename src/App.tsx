@@ -1869,7 +1869,9 @@ export default function App() {
           </div>
         )}
         {view === "paper" && paper ? (
-          <>
+          <div
+            className={`paper-layout ${tab === "paper" ? "reader-wide" : ""}`}
+          >
             <header className="paper-toolbar">
               <button
                 className="back-button"
@@ -1895,34 +1897,33 @@ export default function App() {
                   <FileText size={14} /> {t("论文")}
                 </button>
               </div>
-              <button
-                className={`toolbar-notebook ${notebook ? "is-open" : ""}`}
-                aria-label={t("笔记与批注", "Notes & annotations")}
-                title={t("笔记与批注", "Notes & annotations")}
-                onClick={() => {
-                  setNotebook(!notebook);
-                  setAssistant(false);
-                }}
-              >
-                <NotebookPen size={17} />
-                <span>{t("笔记", "Notes")}</span>
-                <small>{annotations.length || ""}</small>
-              </button>
-              <button
-                className={`toolbar-assistant ${assistant ? "is-open" : ""}`}
-                onClick={() => {
-                  setAssistant(!assistant);
-                  setNotebook(false);
-                }}
-                title={t("切换助手")}
-              >
-                <MessageSquare size={17} />
-                <span>{t("助手")}</span>
-              </button>
+              <div className="paper-toolbar-actions">
+                <button
+                  className={`toolbar-notebook ${notebook ? "is-open" : ""}`}
+                  aria-label={t("笔记与批注", "Notes & annotations")}
+                  title={t("笔记与批注", "Notes & annotations")}
+                  onClick={() => {
+                    setNotebook(!notebook);
+                    setAssistant(false);
+                  }}
+                >
+                  <NotebookPen size={17} />
+                  <span>{t("笔记", "Notes")}</span>
+                  <small>{annotations.length || ""}</small>
+                </button>
+                <button
+                  className={`toolbar-assistant ${assistant ? "is-open" : ""}`}
+                  onClick={() => {
+                    setAssistant(!assistant);
+                    setNotebook(false);
+                  }}
+                  title={t("切换助手")}
+                >
+                  <MessageSquare size={17} />
+                  <span>{t("助手")}</span>
+                </button>
+              </div>
             </header>
-            <div
-              className={`paper-layout ${tab === "paper" ? "reader-wide" : ""}`}
-            >
               <article ref={summaryRef} className="paper-content paper-summary" hidden={tab !== "summary"} key={`summary-${paper.id}`}>
                     <div className="paper-date">
                       <span>{date(paper)}</span>
@@ -2234,8 +2235,7 @@ export default function App() {
                   </button>
                 </aside>
               ) : null}
-            </div>
-          </>
+          </div>
         ) : view === "library" ? <LibraryWorkspace papers={papers} settings={settings} onUpdated={updateCurrentPaper} onOpen={openPaper} onFavorite={favorite} onImport={()=>setShowImport(true)}/> : view === "usage" ? <UsagePage settings={settings} onConfigure={()=>setShowSettings(true)}/> : view === "research" ? (
           <div className="research-page">
             <header className="page-header">

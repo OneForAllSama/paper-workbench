@@ -717,17 +717,28 @@ a svg {
   word-break: break-word;
 }
 .paper-toolbar {
+  container: paper-tools / inline-size;
   height: 68px;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
-  padding: 0 24px;
+  column-gap: 6px;
   position: sticky;
   top: 0;
   background: var(--bg);
   z-index: 10;
   border-bottom: 1px solid transparent;
 }
+.reader-wide .paper-toolbar {
+  padding-inline: 24px;
+}
+.paper-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+}
 .back-button {
+  justify-self: start;
   font-size: 11px;
   color: var(--muted);
   display: flex;
@@ -735,9 +746,6 @@ a svg {
   gap: 4px;
 }
 .segmented {
-  position: absolute;
-  left: 43%;
-  transform: translateX(-50%);
   display: flex;
   padding: 3px;
   background: var(--subtle);
@@ -763,7 +771,6 @@ a svg {
   font-weight: 500;
 }
 .toolbar-assistant {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -776,10 +783,12 @@ a svg {
   background: var(--tint);
   color: var(--accent);
 }
+/* The toolbar and the article share the first track at every overview width. */
 .paper-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 326px;
-  gap: 30px;
+  grid-template-rows: min-content 1fr;
+  column-gap: 30px;
   padding: 0 20px 0 26px;
   align-items: start;
 }
@@ -1263,13 +1272,15 @@ a svg {
   padding-bottom: 16px;
 }
 .paper-details {
+  grid-column: 2;
+  grid-row: 1 / -1;
   position: sticky;
   top: 16px;
   padding: 22px 20px;
   border: 1px solid var(--line);
   border-radius: 19px;
   background: var(--subtle);
-  margin-top: -52px;
+  margin-top: 16px;
   min-height: 520px;
 }
 .detail-heading {
@@ -1719,7 +1730,7 @@ a svg {
 @media (min-width: 1500px) {
   .paper-layout {
     padding-left: 40px;
-    gap: 45px;
+    column-gap: 45px;
   }
   .with-assistant .paper-layout {
     grid-template-columns: minmax(0, 1fr) minmax(440px, 43%);
@@ -1746,7 +1757,7 @@ a svg {
   .paper-layout {
     grid-template-columns: minmax(0, 1fr) 290px;
     padding-left: 22px;
-    gap: 22px;
+    column-gap: 22px;
   }
   .assistant-welcome {
     padding: 45px 17px 20px;
@@ -1762,9 +1773,6 @@ a svg {
   }
   .paper-actions {
     gap: 6px;
-  }
-  .segmented {
-    left: 36%;
   }
   .paper-details {
     padding: 19px 16px;
@@ -1782,6 +1790,9 @@ a svg {
   .paper-details {
     display: none;
   }
+  .reader-wide .paper-toolbar {
+    padding-right: 20px;
+  }
   .paper-layout > .assistant-panel {
     position: fixed;
     width: 380px;
@@ -1795,12 +1806,6 @@ a svg {
   }
   .with-assistant .paper-content {
     padding-right: 0;
-  }
-  .segmented {
-    left: 48%;
-  }
-  .paper-toolbar {
-    padding-right: 20px;
   }
   .paper-content > h1 {
     max-width: 700px;
@@ -1978,11 +1983,11 @@ a svg {
     padding: 25px 0;
   }
   .paper-toolbar {
-    padding-left: 48px;
+    padding-left: 28px;
     height: 64px;
   }
-  .segmented {
-    left: 49%;
+  .reader-wide .paper-toolbar {
+    padding-left: 48px;
   }
   .segmented button {
     min-width: 62px;
@@ -2356,7 +2361,7 @@ a svg {
 @media (min-width: 1200px) {
   .paper-layout {
     grid-template-columns: minmax(0, 1fr) 380px;
-    gap: 30px;
+    column-gap: 30px;
   }
   .with-assistant .paper-layout {
     grid-template-columns: minmax(0, 1fr) 680px;
@@ -2364,15 +2369,6 @@ a svg {
   }
   .paper-content {
     max-width: none;
-  }
-  .paper-toolbar {
-    margin-right: 420px;
-  }
-  .with-assistant .paper-toolbar {
-    margin-right: 720px;
-  }
-  .segmented {
-    left: 50%;
   }
   .paper-toolbar .toolbar-assistant span {
     display: none;
@@ -2399,9 +2395,6 @@ a svg {
     font-size: 14px;
     height: 72px;
   }
-}
-.paper-details {
-  z-index: 11;
 }
 .abstract-text {
   font-size: 16px;
@@ -2943,16 +2936,10 @@ a svg {
   width: 100%;
   margin: auto;
 }
-.continuous-reading:not(.with-assistant) .paper-toolbar {
-  margin-right: 0;
-}
 .composer-bottom .subscription-chat { flex: 0 0 29px; color: var(--muted); }
 @media (min-width: 1200px) {
   .with-assistant .paper-layout {
     grid-template-columns: minmax(0, 1fr) minmax(360px, 40%);
-  }
-  .with-assistant .paper-toolbar {
-    margin-right: 42%;
   }
 }
 @media (max-width: 800px) {

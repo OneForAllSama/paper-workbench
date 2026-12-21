@@ -96,7 +96,6 @@
   .workspace.has-docked-assistant { margin-right: calc(var(--assistant-width, 662px) + 32px); }
   .workspace.has-docked-assistant .paper-layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .workspace.has-docked-assistant .paper-content { width: 100%; max-width: none; }
-  .workspace.has-docked-assistant .paper-toolbar { margin-right: 0; }
 
 }
 @media (max-width: 999px) {

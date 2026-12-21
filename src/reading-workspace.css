@@ -198,7 +198,6 @@
 @media(pointer:coarse){.reading-interactive-bridge-actions>button,.reading-interactive-bridge summary,.reading-interactive-bridge>header button{min-height:44px}}
 @media(pointer:coarse) { .reading-translation-bridge-actions > button,.reading-translation-bridge summary,.reading-translation-bridge > header button { min-height:44px; } }
 .paper-toolbar .toolbar-notebook {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 5px;
@@ -693,19 +692,33 @@
     max-height: 35dvh;
   }
 }
-@media (min-width: 1000px) and (max-width: 1300px) {
-  .has-docked-assistant .paper-toolbar .back-button {
-    font-size: 0;
-  }
-  .has-docked-assistant .segmented {
-    left: 43%;
-  }
-  .has-docked-assistant .segmented button {
-    min-width: 65px;
-  }
-  .has-docked-assistant .toolbar-notebook span {
+/* The resizable dock can leave a narrow reading column even on a large screen. */
+@container paper-tools (max-width: 460px) {
+  .toolbar-notebook > span,
+  .toolbar-assistant > span {
     display: none;
   }
+  .paper-toolbar .toolbar-notebook,
+  .paper-toolbar .toolbar-assistant {
+    padding-inline: 7px;
+  }
+}
+@container paper-tools (max-width: 360px) {
+  .back-button {
+    font-size: 0;
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .segmented button {
+    min-width: 58px;
+    gap: 4px;
+  }
+  .paper-toolbar .toolbar-assistant {
+    margin-left: 2px;
+  }
+}
+@container paper-tools (max-width: 280px) {
+  .segmented svg { display: none; }
 }
 
 .note-preview-toggle { display: flex; gap: 5px; margin: 10px 0; border-bottom: 1px solid var(--line); }
