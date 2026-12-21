@@ -14,3 +14,4 @@
 .is-demo .reading-interactive-subscription,.is-demo .vision-tools,.is-demo .translation-menu,
 .is-demo .agent-entry,.is-demo .paper-folder-button,.is-demo .text-button.danger {display:none!important}
 .demo-chat-footer{margin:12px 18px 18px;padding:14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:13px;line-height:1.7}
+.assistant-dock .demo-chat-footer{margin-inline-end:80px}

@@ -26,6 +26,14 @@ for(const locale of ['zh','en'])test(`sample reading is bilingual and isolated w
  const menu=page.locator('.mobile-menu');if(await menu.isVisible())await menu.click();
  await page.getByRole('button',{name:/Paper Workbench/}).click();
  await expect(page.locator('.collection-paper-open')).toContainText('A Tiny Retrieval Study');
+ await expect(page.locator('.collection-title p')).toHaveText(locale==='zh'?'1 paper':'1 篇论文');
+ await expect(page.locator('.demo-actions button')).toHaveCount(0);
+ if(await menu.isVisible())await menu.click();
+ // The reading-language selector above switched the workspace to the other locale.
+ await page.locator('.rail').getByRole('button',{name:locale==='zh'?'Favorites':'收藏',exact:true}).click();
+ await expect(page.locator('.paper-card h3')).toContainText('A Tiny Retrieval Study');
+ await expect(page.locator('.library-heading button')).toBeHidden();
+ await expect(page.locator('.paper-card .card-side button')).toHaveCount(0);
  expect(new URL(page.url()).searchParams.get('demo')).toBe('1');
  expect(errors).toEqual([]);expect(writes).toEqual([]);expect(paths.length).toBeGreaterThan(5);expect(paths.every(p=>p.startsWith('/api/demo/'))).toBeTruthy();
 });

@@ -219,9 +219,10 @@ export default function App() {
   const [abstractOverflow, setAbstractOverflow] = useState(false);
   const abstractRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem("pw-theme") || "light",
-  );
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem("pw-theme") === "dark" ? "dark" : "light"; }
+    catch { return "light"; }
+  });
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'recommendations' | undefined>();
   useEffect(() => { if (!showSettings) setSettingsSection(undefined); }, [showSettings]);
@@ -251,7 +252,7 @@ export default function App() {
   const [showOriginal, setShowOriginal] = useState(false);
   const [translating, setTranslating] = useState(false);
   useEffect(() => {
-    localStorage.setItem("pw-language", language);
+    try { localStorage.setItem("pw-language", language); } catch { /* Keep the in-session preference. */ }
   }, [language]);
   const [expanded, setExpanded] = useState(false);
   const [chat, setChat] = useState<Message[]>([]);
@@ -282,7 +283,7 @@ export default function App() {
   const [showHistory, setShowHistory] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const paperRef = useRef<string | undefined>(undefined);
-  const searchToken = useRef(0);
+  const searchRequest = useRef<AbortController | null>(null);
   const paperMutation = useRef(0);
   const annotationMutation = useRef(0);
   const chatContext = useRef({ paperId: undefined as string | undefined, conversationId: undefined as string | undefined, key: chatDraftKey() });
@@ -479,7 +480,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem("pw-theme", theme);
+    try { localStorage.setItem("pw-theme", theme); } catch { /* Theme still applies to this page. */ }
   }, [theme]);
   useEffect(() => {
     // StrictMode runs effects twice. Keep the initial URL intent and launch only
@@ -499,7 +500,12 @@ export default function App() {
       api<{ paper: Paper }>(`/papers/${encodeURIComponent(id)}`)
         .then((r) => { if (navigationRevision.current === revision && navigationIntent.current === intent) openPaper(r.paper, { page,tab:initialTab,historyMode:'replace',restoration }); })
         .catch((e) => { if (navigationRevision.current === revision && navigationIntent.current === intent) setError(e.message); });
-    else {const entryId=crypto.randomUUID();historyEntry.current=entryId;history.replaceState(workspaceHistoryState({version:1,view,entryId}),'',location.href);}
+    else {
+      const entryId = crypto.randomUUID();
+      historyEntry.current = entryId;
+      history.replaceState(workspaceHistoryState({version:1, view, entryId}), '', location.href);
+      if (view === "research") navigate("research", "none");
+    }
   }, []);
   useEffect(() => {
     if (notice) {
@@ -559,7 +565,8 @@ export default function App() {
     setView(v);
     setError("");
     setMobileNav(false);
-    setResults(null);
+    if (v !== "library") setShowGuide(false);
+    resetSearch();
     if (v !== "paper") paperRef.current = undefined;
     const context = activateChat();
     if (v === "research") {
@@ -577,7 +584,9 @@ export default function App() {
         .finally(() => { if (chatContext.current === context) setConversationBusy(false); });
     }
   }
-  async function openPaper(p: Paper, intent?: { page?: number;tab?:'summary'|'paper';historyMode?:'push'|'replace'|'none';restoration?:WorkspaceHistory }) {
+  function openPaper(p: Paper, intent?: { page?: number;tab?:'summary'|'paper';historyMode?:'push'|'replace'|'none';restoration?:WorkspaceHistory }) {
+    setShowGuide(false);
+    resetSearch();
     rememberOverview(true);
     if (view === "paper" && paper) saveReadingTab(paper.id, pdfDocumentKey(paper), tab);
     flushReadingPositions();
@@ -616,29 +625,28 @@ export default function App() {
       const hash=new URLSearchParams(location.search).get('paper')===p.id?location.hash:'';
       recordWorkspaceNavigation(workspaceUrl(location.href,{view:'paper',paperId:p.id,tab:startInPdf?'paper':'summary',...(explicitPage?{page:startPage}:{}),hash}),{version:1,view:'paper',paperId:p.id,source:pdfDocumentKey(p),tab:startInPdf?'paper':'summary',overview:previousOverview,pdf:resume,language,original:showOriginal},intent?.historyMode==='replace');
     }
-    try {
-      const mutationRevision=paperMutation.current;
-      const [detail, r] = await Promise.all([
-        api<{ paper: Paper }>(`/papers/${encodeURIComponent(p.id)}`),
-        api<{ messages: Message[]; conversationId?: string }>(
-          `/chats?paperId=${encodeURIComponent(p.id)}`,
-        ),
-      ]);
-      if (navigationRevision.current === revision && paperRef.current === p.id) {
-        if(paperMutation.current===mutationRevision){
-          setPaper(detail.paper);
-          setPapers(previous => previous.map(item => item.id === detail.paper.id ? detail.paper : item));
-        }
-        if (chatContext.current === context) {
-          activateChat(p.id, r.conversationId, true);
-          setChat(r.messages);
-        }
-      }
-    } catch (e) {
-      if (navigationRevision.current === revision) setError((e as Error).message);
-    } finally {
-      if (chatContext.current === context) setConversationBusy(false);
-    }
+    const mutationRevision = paperMutation.current;
+    const isCurrentPaper = () => navigationRevision.current === revision && paperRef.current === p.id;
+    const id = encodeURIComponent(p.id);
+    void api<{ paper: Paper }>(`/papers/${id}`)
+      .then(({paper: detail}) => {
+        if (!isCurrentPaper() || paperMutation.current !== mutationRevision) return;
+        setPaper(detail);
+        setPapers(previous => previous.map(item => item.id === detail.id ? detail : item));
+      })
+      .catch((e) => { if (isCurrentPaper()) setError(e.message); });
+
+    void api<{ messages: Message[]; conversationId?: string }>(`/chats?paperId=${id}`)
+      .then(({messages, conversationId}) => {
+        if (!isCurrentPaper() || chatContext.current !== context) return;
+        activateChat(p.id, conversationId, true);
+        setChat(messages);
+      })
+      .catch((e) => {
+        if (!isCurrentPaper() || chatContext.current !== context) return;
+        setConversationBusy(false);
+        setError(e.message);
+      });
   }
   async function importUrl(value = url) {
     if (!value.trim()) return;
@@ -686,9 +694,17 @@ export default function App() {
       if (fileRef.current) fileRef.current.value = "";
     }
   }
+  function resetSearch() {
+    searchRequest.current?.abort();
+    searchRequest.current = null;
+    setSearching(false);
+    setResults(null);
+  }
   async function search(q = query, source = searchSource) {
     if (!q.trim()) return;
-    const token = ++searchToken.current;
+    searchRequest.current?.abort();
+    const request = new AbortController();
+    searchRequest.current = request;
     setQuery(q);
     setSearching(true);
     setError("");
@@ -701,22 +717,27 @@ export default function App() {
     try {
       const r = await api<{ papers: Paper[]; warnings?: string[] }>(
         "/search?q=" + encodeURIComponent(q) + "&source=" + source,
+        { signal: request.signal },
       );
-      if (token === searchToken.current) {
+      if (!request.signal.aborted) {
         setResults(r.papers);
         if (r.warnings?.length) setError(r.warnings.join(" "));
       }
     } catch (e) {
-      if (token === searchToken.current) {
+      if (!request.signal.aborted) {
         setError((e as Error).message);
         setResults([]);
       }
     } finally {
-      if (token === searchToken.current) setSearching(false);
+      if (!request.signal.aborted) {
+        searchRequest.current = null;
+        setSearching(false);
+      }
     }
   }
   async function selectResult(p: Paper) {
-    const stored = papers.find((x) => x.id === p.id || x.url === p.url);
+    const stored = papers.find(item => item.id === p.id)
+      ?? (p.url ? papers.find(item => item.url === p.url) : undefined);
     if (stored) openPaper(stored);
     else await importUrl(p.url);
   }
@@ -727,6 +748,7 @@ export default function App() {
         body: JSON.stringify({ favorite: !p.favorite }),
       });
       setPapers((xs) => xs.map((x) => (x.id === p.id ? r.paper : x)));
+      setResults(current => current?.map(item => item.id === p.id ? r.paper : item) ?? null);
       if (paperRef.current === p.id) setPaper(r.paper);
     } catch (e) {
       setError((e as Error).message);
@@ -1741,7 +1763,7 @@ export default function App() {
       >
         {demo && <section className="demo-banner" aria-label={t('示例工作区','Sample workspace')}>
           <div><strong>{t('阅读体验室','Reading lab')}</strong><span>{t('预写示例 · 无需 API · 不影响个人文库','Prewritten sample · No API · Separate from your library')}</span></div>
-          <div className="demo-actions">{paper&&<><button onClick={()=>{setAssistant(true);setNotebook(false);}}>{t('示例问答','Sample Q&A')}</button><button onClick={()=>{setNotebook(true);setAssistant(false);}}>{t('示例笔记','Sample notes')}</button></>}<a href={`/${locale}/?view=library`}>{t('返回我的文库','Back to my library')}</a></div>
+          <div className="demo-actions">{view === 'paper' && paper && <><button onClick={()=>{setAssistant(true);setNotebook(false);}}>{t('示例问答','Sample Q&A')}</button><button onClick={()=>{setNotebook(true);setAssistant(false);}}>{t('示例笔记','Sample notes')}</button></>}<a href={`/${locale}/?view=library`}>{t('返回我的文库','Back to my library')}</a></div>
         </section>}
         {!demo && (showGuide || (libraryLoaded && !papers.length && !guideDismissed && (view==='discover'||view==='library'))) && <OnboardingCard onDemo={()=>{location.href=`/${locale}/?demo=1&paper=demo-evidence-paper`;}} onImport={()=>setShowImport(true)} onConfigure={()=>setShowSettings(true)} onDismiss={()=>{setShowGuide(false);setGuideDismissed(true);}}/>}
         {error && (
@@ -2158,6 +2180,7 @@ export default function App() {
                 </span>
                 <button
                   className="soft-button"
+                  data-workspace-write="true"
                   onClick={() => setShowImport(true)}
                 >
                   <Plus size={15} /> {t("导入论文")}
@@ -2236,7 +2259,8 @@ export default function App() {
                           className={searchSource === s ? "selected" : ""}
                           onClick={() => {
                             setSearchSource(s);
-                            if (results !== null) search(query, s);
+                            if (!query.trim()) resetSearch();
+                            else if (searching || results !== null) void search(query, s);
                           }}
                         >
                           {label}
@@ -2277,6 +2301,7 @@ export default function App() {
                   </div>
                   <button
                     className="primary-button"
+                    data-workspace-write="true"
                     onClick={() => setShowImport(true)}
                   >
                     <Plus size={16} /> {t("导入论文")}
@@ -2298,7 +2323,8 @@ export default function App() {
                     <button
                       className="text-button"
                       onClick={() => {
-                        setResults(null);
+                        resetSearch();
+                        setError("");
                         setQuery("");
                       }}
                     >
@@ -2391,7 +2417,7 @@ export default function App() {
                               <i key={i} />
                             ))}
                           </div>
-                          {papers.some((x) => x.id === p.id) && (
+                          {!demo && papers.some((x) => x.id === p.id) && (
                             <button
                               className={`icon-button ${p.favorite ? "bookmarked" : ""}`}
                               aria-label={

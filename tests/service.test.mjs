@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, writeFile, readFile, rm, symlink, utimes } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execute = promisify(execFile);
+
+test('launching through a linked checkout runs the server entry point', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'linked workbench '));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const checkout = path.join(root, 'checkout');
+  await symlink(fileURLToPath(new URL('../', import.meta.url)), checkout, 'junction');
+  // Invalid configuration distinguishes executing main from a silent import,
+  // without reserving a port or starting a persistent process.
+  await assert.rejects(execute(process.execPath, [path.join(checkout, 'server/index.mjs')], {
+    env: { ...process.env, PORT: 'invalid' },
+  }), error => error.code === 1 && error.stderr.includes('PORT must be a valid port number.'));
+});
 
 async function freePort() {
   const server = createServer();

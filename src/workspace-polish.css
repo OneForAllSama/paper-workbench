@@ -13,6 +13,13 @@
   .rail-bottom { padding-top: 12px; }
   .rail-bottom > .theme-toggle { min-width: 44px; min-height: 44px; }
 }
+/* A short window can be smaller than the brand and footer combined. Give
+   the whole rail a scroll area so the first and last actions stay reachable. */
+@media (min-width: 801px), (max-height: 650px) {
+  .rail { overflow-y: auto; scrollbar-width: thin; }
+  .rail > .brand, .rail > .rail-main, .rail > .rail-bottom { flex: 0 0 auto; }
+  .rail > .rail-main { overflow: visible; }
+}
 .research-page { min-width: 0; }
 .research-page > .page-header { flex-shrink: 0; }
 .research-page .full-assistant {

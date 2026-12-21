@@ -218,3 +218,33 @@ for(const outcome of ['success','failure'] as const){
     await expect(task.getByRole('textbox',{name:'Subscription question task text',exact:true})).toHaveValue(/saved-uncached-a/);
   });
 }
+
+test('a failed chat history request still loads the full paper from the library', async ({page}) => {
+  const {papers} = await fixture(page);
+  await page.route('**/api/papers', route => route.fulfill({json: {papers: papers.map(paper => ({
+    ...paper, readingVersions: [], activeReadingId: null,
+  }))}}));
+  await page.route('**/api/chats?paperId=*', route => route.fulfill({status: 503, json: {error: 'Chat history temporarily unavailable'}}));
+  await page.goto('/en/?view=library');
+  await page.locator('.collection-paper-open').filter({hasText: 'History paper a'}).click();
+  await expect(page.getByRole('heading', {name:'Current a section 1', exact:true})).toBeVisible();
+  await expect(page.getByText('Chat history temporarily unavailable', {exact:true})).toBeVisible();
+});
+
+test('a delayed paper detail does not block access to the saved conversation', async ({page}) => {
+  const fixtureData = await fixture(page);
+  fixtureData.holdDetail('history-a');
+  await page.goto('/en/?view=library');
+  await page.locator('.collection-paper-open').filter({hasText:'History paper a'}).click();
+  await expect.poll(() => fixtureData.pendingDetails.length).toBe(1);
+  if (!await page.locator('.composer textarea').isVisible()) {
+    await page.getByRole('button',{name:'Open floating assistant',exact:true}).click();
+  }
+  try {
+    await expect(page.locator('.messages')).toContainText('saved answer remains');
+  } finally {
+    await fixtureData.pendingDetails[0].route.fulfill({status:503, json:{error:'Paper detail temporarily unavailable'}});
+  }
+  await expect(page.getByText('Paper detail temporarily unavailable', {exact:true})).toBeVisible();
+  await expect(page.locator('.messages')).toContainText('saved answer remains');
+});

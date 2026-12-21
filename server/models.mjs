@@ -9,6 +9,7 @@ import {validateAssistantPreferences} from './assistant-preferences.mjs';
 import {renderPdfImage} from './pdf-images.mjs';
 import { paperSourceHeader, questionPageContext, extractedPageCount, INITIAL_PAGE_QUOTA, QUESTION_TOOL_CHARACTER_BUDGET } from "./question-pages.mjs";
 import { readingVisualInstructions } from "../shared/reading-visuals.mjs";
+import { responsesBody, responseTurn, readResponsesStream } from "./openai-responses.mjs";
 import { readModelStream } from "./model-stream.mjs";
 import { ApiError, modelFetch } from "./network.mjs";
 import { DEFAULT_CONTEXT_CHARS, MIN_CONTEXT_CHARS, MAX_CONTEXT_CHARS, DEFAULT_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS } from '../shared/model-limits.mjs';
@@ -320,9 +321,11 @@ export async function callModel(
     throw new ApiError("Configure an API key in model settings first.", 400);
   const anthropic = settings.provider === "anthropic";
   const base = settings.baseUrl.replace(/\/$/, "");
+  const officialOpenAI = !anthropic && new URL(base).origin === "https://api.openai.com";
+  const responses = officialOpenAI && /^gpt-6(?:[.-]|$)/.test(settings.model);
   const endpoint = anthropic
     ? `${base}${base.endsWith("/v1") ? "" : "/v1"}/messages`
-    : `${base}/chat/completions`;
+    : `${base}/${responses ? "responses" : "chat/completions"}`;
   const system = messages
     .filter((message) => message.role === "system")
     .map((message) => message.content)
@@ -378,7 +381,7 @@ export async function callModel(
       response = await fetchImpl(endpoint, {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify(responses ? responsesBody(body) : body),
         signal: requestSignal,
         redirect: "error",
       });
@@ -394,8 +397,11 @@ export async function callModel(
     let data;
     try {
       if (response.ok && onEvent && response.headers.get("content-type")?.includes("text/event-stream"))
-        data = await readModelStream(response, anthropic, onEvent, value => { usage = value; }, clock.activity);
-      else { data = await response.json(); usage = data?.usage;
+        data = responses ? await readResponsesStream(response, onEvent, clock.activity)
+          : await readModelStream(response, anthropic, onEvent, value => { usage = value; }, clock.activity);
+      else { data = await response.json();
+        if (response.ok && responses) data = responseTurn(data);
+        usage = data?.usage;
         if (response.ok && onEvent) {
           const parts = anthropic ? data.content || [] : [{type:"text",text:data.choices?.[0]?.message?.content},{type:"thinking",thinking:data.choices?.[0]?.message?.reasoning_content}];
           for (const part of parts) { const value = part.type === "text" ? part.text : part.type === "thinking" ? part.thinking : undefined; if (typeof value === "string" && value) onEvent({type:part.type === "text" ? "text" : "reasoning",delta:value}); }
@@ -403,6 +409,7 @@ export async function callModel(
       }
     }
     catch (error) { if (error instanceof ApiError) throw error; if (response.ok) throw new ApiError("The model API returned invalid JSON.", 502); }
+    usage ??= data?.usage;
     if (!response.ok) {
       // Only typed usage counts are retained; never upstream error bodies.
       throw new ApiError(

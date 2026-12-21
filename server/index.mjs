@@ -14,7 +14,7 @@ import packageMetadata from "../package.json" with { type: "json" };
 import multer from "multer";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { unlink } from "node:fs/promises";
+import { realpath, unlink } from "node:fs/promises";
 import { agentSkillBundle } from "./agent-skill.mjs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -1455,10 +1455,9 @@ export async function createApp({
   return app;
 }
 
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
+const entry = process.argv[1];
+const modulePath = fileURLToPath(import.meta.url);
+if (entry && (path.resolve(entry) === modulePath || await realpath(entry).catch(() => null) === modulePath)) {
   const port = Number(process.env.PORT || 4318);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("PORT must be a valid port number.");
