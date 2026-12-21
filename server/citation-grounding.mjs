@@ -1,4 +1,4 @@
-import {normalizeWithOffsets} from '../shared/pdf-text.mjs';
+import {literalOffsets,normalizeWithOffsets,numberToken} from '../shared/pdf-text.mjs';
 import {readPdfSourcePages} from './pdf-text-source.mjs';
 import {ApiError} from './network.mjs';
 import {fromMarkdown} from 'mdast-util-from-markdown';
@@ -8,7 +8,12 @@ import {proseCitations} from '../shared/prose-citations.mjs';
 const parse=text=>fromMarkdown(text,{extensions:[math()],mdastExtensions:[mathFromMarkdown()]});
 const offset=(node,side)=>node.position?.[side]?.offset;
 const normalize=text=>normalizeWithOffsets(String(text||'')).text.trim();
-const unique=(source,quote)=>{const s=normalize(source),q=normalize(quote);const first=s.indexOf(q);return !!q&&first>=0&&s.indexOf(q,first+1)<0;};
+function unique(source,quote) {
+ const matches=literalOffsets(normalize(source),normalize(quote),true);
+ return !matches.next().done && matches.next().done;
+}
+// Compaction may repair PDF word wrapping, but must never join distinct values.
+const numbers=text=>Array.from(normalize(text).matchAll(numberToken),m=>m[0].replace(/\s/g,'')).join('|');
 const titleSyntax=quote=>` "${quote.replace(/(\p{L})[-\u2010\u2011]\s*\n\s*(?=\p{L})/gu,'$1').replace(/&/g,'&amp;').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\s+/g,' ')}"`;
 
 /** Locate only real prose bindings; never rewrite code, math, images or external URLs. */
@@ -85,12 +90,12 @@ export async function groundCitations(markdown,paper,{call,budget=1_000_000,onPr
    const found=compact.indexOf(query);
    if(query.length>=24&&found>=0&&compact.indexOf(query,found+1)<0){
     const quote=raw.slice(index.starts[positions[found]],index.ends[positions[found+query.length-1]]);
-    if(quote.length<=500&&unique(raw,quote)){target.title=quote;edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(quote)})`});repaired++;}
+    if(quote.length<=500&&numbers(quote)===numbers(target.title)&&unique(raw,quote)){target.title=quote;edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(quote)})`});repaired++;}
    }
   }
   if(target.title&&target.title.length<=500&&unique(byPage.get(target.page),target.title)){
    matched++;
-   const enclosing=existingPassages.filter(p=>p.page===target.page&&normalize(p.text).includes(normalize(target.title)));
+   const enclosing=existingPassages.filter(p=>p.page===target.page&&unique(p.text,target.title));
    if(enclosing.length===1&&normalize(enclosing[0].text)!==normalize(target.title)){
     const prior=edits.findIndex(e=>e.id===target.id);if(prior>=0)edits.splice(prior,1);
     edits.push({...target,text:`[${target.label}](#page=${target.page}${titleSyntax(enclosing[0].text)})`});expanded++;
@@ -98,6 +103,9 @@ export async function groundCitations(markdown,paper,{call,budget=1_000_000,onPr
    continue;
   }
   if(target.title){edits.push({...target,text:`[${target.label}](#page=${target.page})`});downgraded++;}
+  // A rejected numeric quote must stay page-only even if other citations
+  // on the page are sent to the model for alignment.
+  if(target.title && numbers(target.title))continue;
   if(byPage.get(target.page)?.trim())missing.push(target);
  }
  const stats={status:'complete',modelCalls:0,matched,added:0,downgraded,expanded,repaired,pageOnly:targets.length-matched,sourceCharacters:0};

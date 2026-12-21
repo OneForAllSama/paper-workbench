@@ -119,6 +119,7 @@ export type Conversation = {
   source?: {kind?:string;conversationId?:string;messageId?:string;action?:string};
 };
 export type Paper = {
+  searchPage?: number;
   /** Opaque source-only identity for invalidating recommended questions. */
   recommendationSourceRevision?: string;
   pdfRevision?: string;

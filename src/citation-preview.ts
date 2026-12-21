@@ -1,11 +1,11 @@
-import {indexPdfTextPage,searchPdfText,type PdfSearchMatch} from './pdf-search';
+import {indexPdfTextPage,citationMatches,type PdfSearchMatch} from './pdf-search';
 export type CitationExcerpt={status:'matched'|'missing'|'ambiguous'|'page';text:string;matchedText?:string;match?:PdfSearchMatch};
 /** A model-supplied quote becomes a highlight only after one deterministic page match. */
 export function citationExcerpt(items:readonly unknown[],page:number,quote?:string):CitationExcerpt {
   const entries=items.map((item,index)=>({index,...(item as {str?:string;hasEOL?:boolean})})).filter(item=>typeof item.str==='string');
   const index=indexPdfTextPage(items,page);
   if(!quote)return {status:'page',text:entries.map(e=>e.str).join(' ').slice(0,900)};
-  const {matches}=searchPdfText({pages:[index],pageCount:1,indexed:1,failedPages:[]},quote,2);
+  const matches=citationMatches(index,quote);
   if(matches.length!==1)return {status:matches.length?'ambiguous':'missing',text:entries.map(e=>e.str).join(' ').slice(0,900)};
   const match=matches[0],first=match.ranges[0],last=match.ranges.at(-1)!;
   const start=entries.findIndex(e=>e.index===first.itemIndex),end=entries.findIndex(e=>e.index===last.itemIndex);

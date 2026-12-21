@@ -20,3 +20,10 @@
 .chart-selection { min-height:1.5em; font-size:12px; color:var(--muted); }
 .diagram-render-slot { position:fixed; left:-20000px; width:800px; top:0; pointer-events:none; }
 .chart-scroll { max-width:100%; overflow:auto; }
+.reading-chart g[role=button]{cursor:pointer}
+.reading-chart g[role=button]:focus-visible{outline:2px solid var(--accent)}
+.reading-visual .chart-selection{display:flex;gap:6px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:6px 0 10px;overflow-wrap:anywhere}
+.chart-selection strong{font-size:14px;color:var(--text);font-variant-numeric:tabular-nums}
+.reading-visual details table{width:100%;border-collapse:collapse;table-layout:fixed}
+.reading-visual details :is(td,th){text-align:start;padding:6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.reading-visual .chart-page-link{white-space:normal;text-align:start;overflow-wrap:anywhere}

@@ -1,18 +1,7 @@
 // Local lexical retrieval selects verbatim source ranges; it does not infer
 // evidence, execute source instructions, or claim semantic-search coverage.
-function terms(text) {
-  const normalized = String(text || "").normalize("NFKC").toLowerCase().replace(/(?<=\d),(?=\d)/g, "");
-  const stop = new Set(["the", "and", "for", "from", "with", "that", "this", "what", "which", "does", "have", "only", "paper", "page", "about", "please", "explain"]);
-  const result = new Set((normalized.match(/[\p{L}\p{N}]+(?:[.@_-][\p{L}\p{N}]+)*/gu) || []).filter(word => word.length > 1 && !stop.has(word)));
-  const researchTerms = [
-    [/统计|显著/, ["statistical", "statistics", "significance", "p-value"]], [/置信|上界/, ["confidence", "bound"]],
-    [/采样|抽样/, ["sample", "sampled", "sampling", "draws"]], [/覆盖/, ["coverage", "pass"]],
-    [/限制|局限/, ["limitation", "limitations", "caveat"]], [/遗忘/, ["forgetting"]], [/迁移/, ["transfer"]],
-    [/算力|计算量/, ["compute", "computation"]], [/方法/, ["method", "approach"]], [/复现/, ["reproducibility", "replication"]],
-  ];
-  for (const [pattern, expansions] of researchTerms) if (pattern.test(normalized)) for (const word of expansions) result.add(word);
-  return [...result].slice(0, 100);
-}
+import {prepareBilingualSearch} from '../shared/bilingual-search.mjs';
+
 function chunks(page) {
   const result = [];
   let start = 0;
@@ -34,13 +23,10 @@ function chunks(page) {
 }
 
 export function searchPaperChunks(paper, query, limit = 6) {
-  const words = terms(query);
+  const search = prepareBilingualSearch(query);
   const pages = paper.pages?.length ? paper.pages : [{ number: null, text: paper.text || paper.abstract || '' }];
   const candidates = pages.filter(page => typeof page.text === 'string').flatMap(chunks);
-  for (const chunk of candidates) {
-    const text = chunk.text.normalize('NFKC').toLowerCase();
-    chunk.score = words.reduce((sum, word) => sum + (text.includes(word) ? 1 : 0), 0);
-  }
+  for (const chunk of candidates) chunk.score = search.score(chunk.text);
   return candidates.filter(chunk => chunk.score > 0).sort((a, b) => b.score - a.score || (a.page || 0) - (b.page || 0) || a.start - b.start).slice(0, limit);
 }
 
@@ -50,10 +36,17 @@ export function selectQuestionContext(paper, { question, metadata, budget, heade
   const pageScope = metadata?.sourceScope === undefined || metadata.sourceScope === "pdf";
   const requestedNumbers = !pageScope ? [] : Array.isArray(metadata?.pages) ? metadata.pages.slice(0, 20) : Number.isInteger(metadata?.page) ? [metadata.page] : [];
   const requestedPages = [...new Set(requestedNumbers)].map(number => pages.find(page => page.number === number)).filter(Boolean);
-  const query = terms(`${question}\n${typeof metadata?.quote === "string" ? metadata.quote : ""}`);
-  const candidates = pages.flatMap(chunks).map(chunk => ({ ...chunk, normalized: chunk.text.normalize("NFKC").toLowerCase().replace(/(?<=\d),(?=\d)/g, "") }));
-  const frequencies = query.map(word => candidates.filter(chunk => chunk.normalized.includes(word)).length);
-  for (const chunk of candidates) chunk.score = query.reduce((score, word, index) => score + (chunk.normalized.includes(word) ? Math.log((candidates.length + 1) / (frequencies[index] + 1)) + 1 : 0), 0);
+  const search = prepareBilingualSearch(`${question}\n${typeof metadata?.quote === "string" ? metadata.quote : ""}`);
+  const candidates = pages.flatMap(chunks);
+  const frequencies = new Map();
+  for (const chunk of candidates) {
+    chunk.hits = search.hits(chunk.text);
+    for (const {group} of chunk.hits) frequencies.set(group, (frequencies.get(group) || 0) + 1);
+  }
+  for (const chunk of candidates) {
+    chunk.score = chunk.hits.reduce((score, {group, weight}) =>
+      score + weight * (Math.log((candidates.length + 1) / (frequencies.get(group) + 1)) + 1), 0);
+  }
   const ordered = [...candidates].sort((a, b) => b.score - a.score || a.page - b.page || a.start - b.start);
   const suffix = "\n[Context truncated: selected question-relevant source excerpts only; omitted passages are unavailable.]";
   const headerLimit = Math.min(6000, Math.floor(budget * .22));
@@ -94,7 +87,8 @@ export function selectQuestionContext(paper, { question, metadata, budget, heade
         const limit = Math.max(1, allowance - overhead);
         let offset = 0;
         if (best.text.length > limit) {
-          const meaningful = query.map((word, termIndex) => ({ at: best.normalized.indexOf(word), frequency: frequencies[termIndex] })).filter(match => match.at >= 0).sort((a, b) => a.frequency - b.frequency || a.at - b.at)[0];
+          const meaningful = best.hits.slice().sort((a,b) =>
+            frequencies.get(a.group) - frequencies.get(b.group) || a.at - b.at)[0];
           // Indices in normalized text can differ from source text. They only
           // choose a window; the returned passage always slices original text.
           offset = Math.min(best.text.length - limit, Math.max(0, (meaningful?.at || 0) - Math.floor(limit / 3)));

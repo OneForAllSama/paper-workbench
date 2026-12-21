@@ -1,3 +1,4 @@
+import {libraryMatcher} from '../shared/library-match.mjs';
 import type {Paper} from './types';
 import {t} from './i18n';
 export type Collection = {id:string;name:string;kind:'custom'|'status';status?:string;parentId:string|null;paperIds:string[];createdAt:string};
@@ -20,8 +21,11 @@ export function collectionPapers(papers:Paper[],folders:Collection[],selected:st
   if(selected==='unfiled'){const filed=new Set(folders.filter(f=>f.kind==='custom').flatMap(f=>f.paperIds));return papers.filter(p=>!filed.has(p.id));}
   const ids=new Set(folders.find(f=>f.id===selected)?.paperIds||[]);return papers.filter(p=>ids.has(p.id));
 }
-export function filterCollectionPapers(papers:Paper[],query:string,tag:string,sort:string) {
-  const q=query.trim().toLocaleLowerCase();return papers.filter(p=>(!tag||p.tags?.includes(tag))&&(!q||[p.title,...(p.authors||[]),...(p.tags||[])].join(' ').toLocaleLowerCase().includes(q))).slice().sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+export function filterCollectionPapers(papers:Paper[],query:string,tag:string,sort:string,mixed=true) {
+  const matcher = libraryMatcher(query,mixed);
+  return papers.filter(p=> (!tag || p.tags?.includes(tag)) && (!query.trim() ||
+    matcher.score([p.title,...(p.authors||[]),...(p.tags||[]),p.abstract||''].join(' '))>0))
+    .sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
 }
 export function collectionError(error:unknown) {
   const message=error instanceof Error?error.message:String(error);

@@ -21,6 +21,8 @@ import { validateModelCapabilities, validateVisionSettings, visualEvidenceContex
 import { protectTranslationBindings } from "./translation-bindings.mjs";
 import { hasUsableResultText } from "./translation-language.mjs";
 import { selectQuestionContext } from "./question-context.mjs";
+import { literalOffsets } from "../shared/pdf-text.mjs";
+import { prepareBilingualSearch } from "../shared/bilingual-search.mjs";
 import { prepareConversationHistory } from "./conversation-context.mjs";
 import { validateRecommendationSettings } from './recommendation-settings.mjs';
 import { runQuestionAgent, rankQuestionPapers } from './question-agent.mjs';
@@ -620,10 +622,13 @@ export async function generateReport(
   const normalize = text => String(text || "").normalize("NFKC").replace(/\s+/g, " ").trim();
   const figures = (paper.figures || []).filter(figure => figure.crop && figure.kind !== "page-preview").map(figure => ({
     id: figure.id, page: figure.page, caption: figure.caption,
-    captionSource: normalize(figure.caption) && normalize(paper.pages?.find(page => page.number === figure.page)?.text).includes(normalize(figure.caption)) ? "source-text-match" : "provided-description",
+    captionSource: literalOffsets(
+      normalize(paper.pages?.find(page => page.number === figure.page)?.text),
+      normalize(figure.caption),
+    ).next().done ? "provided-description" : "source-text-match",
   }));
   const evidenceInstructions = "Before interpreting a numerical result, identify its numerator, denominator, sampling unit, comparison, budget, and operational definition from the source. Do not turn counts of responses into counts of unique strategies or correct answers. State whether classification requires correctness only when the source says so. Keep confidence bounds, effect estimates and hypothesis tests distinct: one statistic does not explain or establish another without a source-supported relation. Preserve finite-sample qualifiers in the opening takeaway as well as later caveats; never strengthen 'not observed in these samples' into 'never used' or 'impossible'.";
-  const figureInstructions = "Treat each figure as evidence for a specific adjacent claim, not decoration. Select it using the supplied source paragraph and caption, and place it immediately after the paragraph about that same measurement or mechanism, BEFORE moving to a different experiment. Explicitly relate it to that paragraph. Do not collect all figures after an unrelated findings list. Caption source-text-match means only normalized wording matched the source page, not that the figure or interpretation was verified; provided-description may be an agent's interpretation and must be checked against original source text. Prior vision observations remain unverified model outputs. Only cropped figures listed below are eligible; a whole-page preview is not an extracted figure. If no relevant crop exists, omit a figure instead of inventing or substituting a page preview.";
+  const figureInstructions = "Treat each figure as evidence for a specific adjacent claim, not decoration. Select it using the supplied source paragraph and caption, and place it immediately after the paragraph about that same measurement or mechanism, BEFORE moving to a different experiment. Explicitly relate it to that paragraph. Do not collect all figures after an unrelated findings list. Caption source-text-match means only normalized wording matched the source page, not that the figure or interpretation was verified; provided-description may be an agent's interpretation and must be checked against original source text. Prior vision observations remain unverified model outputs. Only cropped figures listed below are eligible; a whole-page preview is not an extracted figure. If no relevant crop exists, omit a figure instead of inventing or substituting a page preview. When a numbered crop has exact numerical results you inspected in supplied pixels or source text, immediately follow its :::figure line with a blank line, a plain Markdown table, then a blank line. Use | Metric | Condition | Value | Source | or | 指标 | 条件 | 读数 | 出处 | and | --- | --- | --- | --- |. Put units and original precision in Value. Each Source must be the same original figure or table label and PDF page, formatted Figure N · p.M or 表 N · p.M with actual numbers. Use 1-24 rows with plain text cells. Never infer readings from the caption alone, illustrative diagrams, or other pages.";
   let { text: context, ...contextInfo } = focus
     ? questionContextDetails(paper, focus, undefined, settings.contextChars || DEFAULT_CONTEXT_CHARS, { includeOverview: true })
     : paperContextDetails(paper, settings.contextChars || DEFAULT_CONTEXT_CHARS);
@@ -718,8 +723,7 @@ export async function generateReport(
   };
 }
 
-function relevantExcerpts(papers, question) {
-  const words = question.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [];
+function relevantExcerpts(papers, search) {
   const candidates = [];
   for (const paper of papers) {
     const blocks = paper.pages?.length
@@ -734,17 +738,15 @@ function relevantExcerpts(papers, question) {
             : []),
         ];
     for (const block of blocks) {
-      const sentences = block.text
-        .split(/(?<=[.!?。！？])\s+|\n{2,}/)
-        .filter((line) => line.trim().length > 30);
+      const sentences = (block.text || "").split(/(?<=[.!?])\s+|(?<=[。！？])\s*|\n{2,}/);
       for (const text of sentences) {
-        const lower = text.toLowerCase();
-        const score = words.reduce(
-          (sum, word) => sum + (lower.includes(word) ? 1 : 0),
-          0,
-        );
+        const score = search.score(text);
+        if (!text.trim()) continue;
+        // A long unsplit paragraph must show the matched wording, not just its prefix.
+        const at = score && text.length > 1000 ? search.matches(text, 1)[0]?.start : 0;
+        const start = Math.max(0, Math.min((at || 0) - 300, text.length - 1000));
         candidates.push({
-          text: text.slice(0, 1000),
+          text: text.slice(start, start + 1000),
           score,
           paper,
           reference: block.reference,
@@ -776,41 +778,45 @@ export async function answerQuestion(
 ) {
   if(images.length&&(forceExtractive||settings.modelCapabilities?.[settings.model]!=="vision"))throw new ApiError("Choose a vision-capable model for image questions.");
   const sourceMetadata = papers.length === 1 && metadata && typeof metadata === "object" ? metadata : undefined;
-  const excerpts = relevantExcerpts(papers, `${question}\n${typeof sourceMetadata?.quote === "string" ? sourceMetadata.quote : ""}`);
-  const sources = [
-    ...new Map(
-      excerpts.map((excerpt) => [
-        excerpt.paper.id,
-        {
-          id: excerpt.paper.id,
-          title: excerpt.paper.title,
-          url: excerpt.paper.url,
-        },
-      ]),
-    ).values(),
-  ];
   if (forceExtractive || !canUseModel(settings)) {
+    const search = prepareBilingualSearch(`${question}\n${typeof sourceMetadata?.quote === "string" ? sourceMetadata.quote : ""}`);
+    const excerpts = relevantExcerpts(papers, search);
     const found = excerpts.filter((excerpt) => excerpt.score > 0);
+    const displayed = found.length ? found : excerpts.slice(0, 2);
+    const sources = [
+      ...new Map(
+        displayed.map((excerpt) => [
+          excerpt.paper.id,
+          {
+            id: excerpt.paper.id,
+            title: excerpt.paper.title,
+            url: excerpt.paper.url,
+          },
+        ]),
+      ).values(),
+    ];
     const chinese = /[\u3400-\u9fff]/.test(question);
     const opening = chinese
       ? "**本地摘录模式 · 未调用模型**\n\n"
       : "**Local extractive mode · no model was called**\n\n";
     const explanation = found.length
       ? chinese
-        ? "以下是与问题词语匹配的原文片段；这不是推理生成的答案。\n\n"
-        : "These source passages match words in your question; they are excerpts, not a synthesized answer.\n\n"
+        ? "以下原文片段命中了检索词，需结合上下文核实。\n\n"
+        : "These source excerpts match the search terms. Check each passage in context.\n\n"
       : chinese
         ? "没有找到可靠的关键词匹配。以下提供源文片段作为阅读入口。\n\n"
         : "No reliable keyword match was found. These excerpts provide a starting point.\n\n";
     const synthesis = chinese
-      ? "如需跨语言问答与综合解释，可使用自己的 Codex / Claude 订阅会话，或选择并配置模型 API。\n\n"
-      : "For synthesis and cross-language questions, use your own Codex / Claude subscription session, or choose and configure a model API.\n\n";
+      ? "如需翻译或综合解释，可使用自己的 Codex / Claude 订阅会话，或选择并配置模型 API。\n\n"
+      : "For translation or synthesis, use your own Codex / Claude subscription session, or choose and configure a model API.\n\n";
     return {
       content:
         opening +
         explanation +
+        (search.hints.length ? (chinese ? "中英检索词　" : "Bilingual terms · ") +
+          search.hints.slice(0, 6).join(" · ") + "\n\n" : "") +
         synthesis +
-        (found.length ? found : excerpts.slice(0, 2))
+        displayed
           .map(
             (excerpt) =>
               `${quote(excerpt.text)}\n\n— **${excerpt.paper.title}**, ${excerpt.reference}`,

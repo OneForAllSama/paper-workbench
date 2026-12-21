@@ -18,3 +18,31 @@
 .pdf-citation-status button{display:flex;align-items:center;justify-content:center;background:transparent;border:0;color:inherit;padding:2px;cursor:pointer;flex-shrink:0}
 .citation-link small{font:inherit;opacity:.7;white-space:nowrap}
 @container(max-width:360px){.pdf-citation-status{top:100px}}
+.pdf-search-modes{display:flex;align-items:center;gap:10px;min-width:0;margin-top:7px}
+.pdf-search-switch{display:inline-flex;flex:none;padding:2px;border-radius:7px;background:var(--subtle,#f3f2f1)}
+.pdf-search-modes button{padding:4px 8px;border:0;background:transparent;color:var(--secondary,#686462);cursor:pointer;font:inherit;font-size:12px;line-height:1.5;white-space:nowrap;border-radius:5px}
+.pdf-search-switch button[aria-pressed=true]{background:var(--panel,#fff);color:var(--accent);font-weight:600;box-shadow:0 1px 3px #0002}
+.pdf-search-modes button:hover{color:var(--accent);background-color:var(--tint)}
+.pdf-search-terms{display:flex;align-items:center;gap:10px;min-width:0;overflow:auto;scrollbar-width:thin}
+.pdf-search-terms span{display:inline-flex;align-items:center;flex:none}
+.pdf-search-terms span+span{border-inline-start:1px solid var(--line);padding-inline-start:10px}
+.pdf-search-terms button{padding-inline:4px}
+.pdf-search-terms button+button::before{content:"↔";color:var(--muted);padding-inline-end:8px}
+.pdf-search-terms button:focus-visible{outline-offset:-2px}
+.pdf-search-word{margin-inline:4px;max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pdf-search-word strong{color:var(--accent);font-weight:600}
+@media(max-width:600px),(pointer:coarse){
+  .pdf-search-shortcut{display:none}
+  .pdf-search-modes{gap:6px}
+  .pdf-search-modes button{min-height:34px}
+  .pdf-search-word{max-width:70%}
+}
+@media(max-width:600px){
+  .pdf-search-modes{flex-wrap:wrap;gap:3px;max-height:120px;overflow:auto}
+  .pdf-search-terms{flex:1 1 100%;flex-wrap:wrap;gap:2px 8px}
+  .pdf-search-terms span+span{padding-inline-start:4px}
+  .pdf-search-terms button{padding-inline:3px;font-size:11px}
+  .pdf-search-controls{gap:5px}
+  .pdf-search-controls input{min-width:0}
+  .pdf-search-count{margin-inline-start:3px}
+}

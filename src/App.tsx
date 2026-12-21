@@ -1,3 +1,4 @@
+import LocalSearchOptions from './LocalSearchOptions';
 import WorkspaceBackup from './WorkspaceBackup';
 import OnboardingCard,{onboardingDismissed,reopenOnboarding} from './OnboardingCard';
 import {isDemoWorkspace} from './workspace-mode';
@@ -239,6 +240,7 @@ export default function App() {
   const [libraryTag, setLibraryTag] = useState('');
   const [results, setResults] = useState<Paper[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [mixedSearch, setMixedSearch] = useState(true);
   const [searchSource, setSearchSource] = useState("all");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -284,6 +286,7 @@ export default function App() {
   const fileRef = useRef<HTMLInputElement>(null);
   const paperRef = useRef<string | undefined>(undefined);
   const searchRequest = useRef<AbortController | null>(null);
+  const submittedQuery = useRef("");
   const paperMutation = useRef(0);
   const annotationMutation = useRef(0);
   const chatContext = useRef({ paperId: undefined as string | undefined, conversationId: undefined as string | undefined, key: chatDraftKey() });
@@ -700,11 +703,12 @@ export default function App() {
     setSearching(false);
     setResults(null);
   }
-  async function search(q = query, source = searchSource) {
+  async function search(q = query, source = searchSource, mixed = mixedSearch) {
     if (!q.trim()) return;
     searchRequest.current?.abort();
     const request = new AbortController();
     searchRequest.current = request;
+    submittedQuery.current = q;
     setQuery(q);
     setSearching(true);
     setError("");
@@ -716,7 +720,7 @@ export default function App() {
     setView("discover");
     try {
       const r = await api<{ papers: Paper[]; warnings?: string[] }>(
-        "/search?q=" + encodeURIComponent(q) + "&source=" + source,
+        "/search?q=" + encodeURIComponent(q) + "&source=" + source + (mixed ? "" : "&mixed=0"),
         { signal: request.signal },
       );
       if (!request.signal.aborted) {
@@ -738,7 +742,7 @@ export default function App() {
   async function selectResult(p: Paper) {
     const stored = papers.find(item => item.id === p.id)
       ?? (p.url ? papers.find(item => item.url === p.url) : undefined);
-    if (stored) openPaper(stored);
+    if (stored) openPaper(stored, p.searchPage ? { page: p.searchPage, tab: "paper" } : undefined);
     else await importUrl(p.url);
   }
   async function favorite(p: Paper) {
@@ -748,7 +752,9 @@ export default function App() {
         body: JSON.stringify({ favorite: !p.favorite }),
       });
       setPapers((xs) => xs.map((x) => (x.id === p.id ? r.paper : x)));
-      setResults(current => current?.map(item => item.id === p.id ? r.paper : item) ?? null);
+      setResults(current => current?.map(item => item.id === p.id
+        ? { ...r.paper, searchPage: item.searchPage }
+        : item) ?? null);
       if (paperRef.current === p.id) setPaper(r.paper);
     } catch (e) {
       setError((e as Error).message);
@@ -1544,7 +1550,7 @@ export default function App() {
                   </button>}
                   {!!m.images?.length&&<div className="chat-image-previews">{m.images.map(image=><a key={image.id} href={image.url} target="_blank" rel="noreferrer"><img src={image.url} alt={image.name||t("附加图片","Attached image")}/></a>)}</div>}
                   {m.role === "assistant" && <ReasoningPanel message={m}/>}
-                  <Mark onPage={view === "paper" ? goToPage : undefined} onSource={view === 'paper' ? openReadingSource : undefined}>
+                  <Mark pageCount={view === "paper" && paper?.localPdfUrl && m.role === "assistant" ? paper.pageCount : undefined} onPage={view === "paper" ? goToPage : undefined} onSource={view === 'paper' ? openReadingSource : undefined}>
                     {m.content}
                   </Mark>
                   {m.streaming && <div className="stream-progress" role="status"><Loader2 size={14} className="spin"/>{['view_pdf_page','view_figure','view_pdf_region'].includes(m.streamStatus||'') ? t('正在查看论文图像…','Inspecting paper images…') : m.streamStatus === 'list_figures' ? t('已找到图表目录…','Figure list retrieved…') : m.streamStatus === 'search_papers' ? t('已检索论文，继续阅读…','Papers searched, continuing…') : m.streamStatus === 'read_pages' ? t('已读取原文，正在整理…','Pages read, composing…') : m.streamStatus === 'search_web' || m.streamStatus === 'read_webpage' ? t('正在检索网页…','Researching the web…') : t('正在生成…','Generating…')}</div>}
@@ -2275,6 +2281,14 @@ export default function App() {
                       <Upload size={13} /> {t("上传 PDF")}
                     </button>
                   </div>
+                  {searchSource !== 'arxiv' && <LocalSearchOptions query={query} mixed={mixedSearch} onChange={next=>{
+                    setMixedSearch(next);
+                    // Never send a new draft to arXiv when toggling a local option.
+                    if (searching || results !== null) {
+                      if (query === submittedQuery.current) void search(query, searchSource, next);
+                      else resetSearch();
+                    }
+                  }}/>}
                   {results === null && (
                     <div className="topic-chips">
                       {welcomeQueries.map(([zh, en]) => (
@@ -2377,6 +2391,7 @@ export default function App() {
                           <div className="card-authors">
                             {p.authors?.join(" · ") || t("本地导入文献")}
                           </div>
+                          {p.searchPage && <div className="local-body-hit">{t(`正文匹配 · 打开第 ${p.searchPage} 页`,`Text match · Open page ${p.searchPage}`)}</div>}
                           <PaperCardExcerpt paper={p} language={language} />
                           <div className="card-tags">
                             {p.tags?.slice(0, 3).map((t) => (

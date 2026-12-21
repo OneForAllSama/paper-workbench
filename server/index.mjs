@@ -1,3 +1,5 @@
+import {libraryMatcher} from '../shared/library-match.mjs';
+import {cMapUrl} from './pdf-cmaps.mjs';
 import {registerWorkspaceBackup} from './workspace-backup.mjs';
 import {registerDemoWorkspace} from './demo-workspace.mjs';
 import {registerMetadataRoutes} from './metadata-routes.mjs';
@@ -143,6 +145,8 @@ export async function createApp({
       response.setHeader("Cache-Control", "no-store");
     next();
   });
+  // Serve only the locally installed PDF.js character maps, including in Vite via /api.
+  app.use('/api/pdf-cmaps', express.static(cMapUrl, {dotfiles:'deny', index:false, redirect:false}));
   await registerDemoWorkspace(app);
   // Only this local source-bound image route accepts a larger JSON payload.
   app.use("/api/papers/:id/figures/:figureId/analyze", express.json({ limit: "6mb" }));
@@ -497,12 +501,22 @@ export async function createApp({
       if (!query) return response.json({ papers: [], warnings: [] });
       if (query.length > 300)
         throw new ApiError("Search query is limited to 300 characters.");
-      const words = query.toLowerCase().split(/\s+/);
-      const local = store.data.papers
-        .filter((paper) =>
-          words.every((word) => searchText(paper).includes(word)),
-        )
-        .map((paper) => publicPaper(paper, false));
+      const matcher = libraryMatcher(query, request.query.mixed !== "0");
+      const local = source==="arxiv" ? [] : store.data.papers.flatMap(paper => {
+        const metadata = matcher.score(searchText(paper));
+        if (metadata) return [{paper,rank:10+metadata}];
+        // Scan stored text only. Return a page number, never the indexed body.
+        let rank=0, hitPage;
+        for (const page of paper.pages || []) {
+          if (typeof page.text !== "string" || !page.text) continue;
+          const score = matcher.score(page.text);
+          if (score>rank) {rank=score; hitPage=page.number;}
+          if (rank===4) break;
+        }
+        return rank ? [{paper,rank,hitPage}] : [];
+      }).sort((a,b)=>b.rank-a.rank).map(({paper,hitPage})=>({
+        ...publicPaper(paper,false), ...(hitPage ? {searchPage:hitPage} : {}),
+      }));
       if (source === "local")
         return response.json({ papers: local, warnings: [] });
       let remote;

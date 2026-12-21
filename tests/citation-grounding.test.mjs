@@ -102,3 +102,36 @@ test('image-mode questions retain page pixels and align final citations against 
  });
  assert.equal(calls.length,2);assert.equal(result.source.pdfMode,'images');assert.equal(result.source.initialPageImageCount,1);assert.equal(result.source.citationLocations.added,1);assert.equal(result.content,`Coverage is limited. [p.1](#page=1 "${original}")`);
 });
+
+test('quotes must not cut through a numeric value or be rebound by the model after rejection', async () => {
+ const examples = [
+  ['93.2%', '3.2%'], ['93.2%', '93'], ['93.2%', '93.2'], ['93.2%', '88.2%'],
+  ['准确率达到了９３．２％。', '3.2%'], ['−2.8%', '2.8%'], ['− 2.8%', '2.8%'],
+  ['+2.8%', '2.8%'], ['12.4%', '4%'], ['1500', '500'], ['1,500', '500'],
+  ['2.30e−4', '2.30'], ['2.30e−4', '4'], ['.75', '75'], ['12 %', '12'],
+  ['93.2% on the held-out examples', '3.2% on the held-out examples'],
+  ['93.2% on the held-out examples', '3.2% on the held-out  exam ples'],
+  ['15 00 cases were included in the final analysis', '1500 cases were included in the final analysis'],
+ ];
+ for (const [value, quote] of examples) {
+  const page = {number:1, text:'The measured result was '+value+'.'};
+  const result = await groundCitations('[Result](#page=1 "'+quote+'")', {pages:[page]}, {call:async()=>bind('c0','p1s0')});
+  assert.equal(result.markdown,'[Result](#page=1)',value+' vs '+quote);
+  assert.equal(result.stats.matched,0);
+  assert.equal(result.stats.modelCalls,0);
+ }
+});
+
+test('complete numbers survive normalization and only whole matches count towards uniqueness', async () => {
+ for (const value of ['93.2%', '−2.8%', '1500', '+1,500', '2.30e−4', '75 %', '.75']) {
+  const result=await groundCitations('[Result](#page=1 "'+value+'")',{pages:[{number:1,text:'The measured result was '+value+'.'}]});
+  assert.equal(result.stats.matched,1,value);
+ }
+ const text='The first accuracy value was 93.2%. The second accuracy value was ３.２％.';
+ const result=await groundCitations('[Result](#page=1 "3.2%")',{pages:[{number:1,text}]});
+ assert.equal(result.stats.matched,1);
+ assert.equal(citationTargets(result.markdown)[0].title,'The second accuracy value was ３.２％.');
+ const repeated=await groundCitations('[Result](#page=1 "3.2%")',{pages:[{number:1,text:text+' Another 3.2%.'}]});
+ assert.equal(repeated.stats.matched,0);
+ assert.equal(repeated.markdown,'[Result](#page=1)');
+});

@@ -1,9 +1,10 @@
+import {cMapUrl} from './pdf-cmaps.mjs';
 import {parentPort,workerData} from 'node:worker_threads';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {assemblePdfText} from '../shared/pdf-text.mjs';
 let task;
 try{
- task=getDocument({data:workerData.data,useSystemFonts:true,isEvalSupported:false});
+ task=getDocument({data:workerData.data,cMapUrl,cMapPacked:true,useSystemFonts:true,isEvalSupported:false});
  const pdf=await task.promise,pages=[];
  for(const number of workerData.pages){
   if(number<1||number>pdf.numPages)continue;

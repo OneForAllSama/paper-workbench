@@ -100,9 +100,13 @@ test('switching to a much shorter translation preserves the current subsection i
   await page.getByRole('button',{name:'切换为英文',exact:true}).click();
   await expect(section(page,'older-version',5)).toHaveAttribute('aria-label','Evidence 3');
   await expect(trigger).toContainText('Evidence 3');
-  const boundary=await page.locator('.reading-section-nav').evaluate(el=>el.getBoundingClientRect().bottom+14);
-  await expect.poll(()=>top(page,'older-version',5)).toBeLessThanOrEqual(boundary+12);
-  await expect.poll(()=>top(page,'older-version',6)).toBeGreaterThan(boundary+12);
+  // Translation can resize the article before scroll restoration runs.
+  // Read the sticky bar and both headings in the same frame on every poll.
+  await expect.poll(()=>page.locator('.reading-section-nav').evaluate(nav=>{
+    const boundary=nav.getBoundingClientRect().bottom+14+12;
+    const chapter=(index:number)=>document.getElementById('reading-older-version-section-'+index)!.getBoundingClientRect().top;
+    return {current:chapter(5)<=boundary,next:chapter(6)>boundary};
+  })).toEqual({current:true,next:true});
 });
 
 test('explicit chapter navigation supports browser back and forward without changing the active reading version',async({page})=>{

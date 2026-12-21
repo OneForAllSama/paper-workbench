@@ -200,3 +200,14 @@ function generateReport(paper,settingsOrQuestion,optionsOrHistory,maybeSettings,
 function answerQuestion(paper,settingsOrQuestion,optionsOrHistory,maybeSettings,maybeOptions){
  const options=maybeOptions||{};return answerQuestionWithCitations(paper,settingsOrQuestion,optionsOrHistory,maybeSettings,{...options,fetchImpl:withEmptyCitationPhase(options.fetchImpl)});
 }
+
+test('part of a number cannot establish source wording for a figure caption', async () => {
+  const source = { ...paper, pages: [{ number: 1, text: "The accuracy was 93.2%." }],
+    figures: ["3.2%", "93.2%"].map((caption, i) => ({
+      id: "value-" + i, page: 1, caption, crop: { x: .1, y: .2, width: .7, height: .4 },
+    })) };
+  const mock = provider("A result.");
+  await generateReport(source, settings, { adversarial: false, fetchImpl: mock.fetchImpl });
+  const figures = JSON.parse(mock.calls[0].messages[1].content.split("<available_figures>\n")[1].split("\n</available_figures>")[0]);
+  assert.deepEqual(figures.map(f => f.captionSource), ["provided-description", "source-text-match"]);
+});

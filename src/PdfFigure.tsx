@@ -49,6 +49,8 @@ export function acquire(url: string) {
       url,
       withCredentials: false,
       useSystemFonts: true,
+      cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
+      cMapPacked: true,
     });
     entry = { task, document: task.promise, users: 0 };
     documents.set(url, entry);

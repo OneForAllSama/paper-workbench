@@ -82,3 +82,28 @@ export function assemblePdfText(items) {
 }
 
 export function indexPdfTextPage(items,page){const {raw,runs}=assemblePdfText(items);return {page,...normalizeWithOffsets(raw),runs};}
+
+// Input is NFKC-normalized. Keep signs, decimal precision, thousands groups,
+// scientific exponents and percentage units attached to their original value.
+// A period after a Latin letter (e.g. p.4) is not a leading decimal point.
+export const numberToken = /(?:(?:[+±−]|(?<![\d%])-)\s*)?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|(?<![a-zA-Z\d])\.\d+)(?:[eE][+−-]?\d+)?(?:\s*[%‰‱])?/gu;
+
+/** Yield literal UTF-16 offsets, discarding fragments before counting matches. */
+export function* literalOffsets(text, query, overlap = false) {
+    if (!query) return;
+    let start = text.indexOf(query);
+    if (start < 0) return;
+    let inside;
+    if (/[\d%‰‱]/u.test(query)) {
+        inside = new Uint8Array(text.length);
+        for (const token of text.matchAll(numberToken)) {
+            inside.fill(1, token.index + 1, token.index + token[0].length);
+        }
+    }
+    while (start >= 0) {
+        const end = start + query.length;
+        const valid = !inside?.[start] && !inside?.[end];
+        if (valid) yield start;
+        start = text.indexOf(query, valid && !overlap ? end : start + 1);
+    }
+}

@@ -19,3 +19,12 @@ test('real PDF extraction and crop boxes agree with original pages including rot
  const task=getDocument({data:await document.save(),useSystemFonts:true}),pdf=await task.promise;
  try{for(const number of [1,2]){const page=await pdf.getPage(number),content=await page.getTextContent(),viewport=page.getViewport({scale:1});const excerpt=citationExcerpt(content.items,number,'Only visible patches enter the encoder.');assert.equal(excerpt.status,'matched');const boxes=citationLineBoxes(content.items,excerpt.match,viewport);assert.ok(boxes.length);for(const b of boxes){assert.ok(b.left>=0&&b.top>=0&&b.right<=viewport.width&&b.bottom<=viewport.height);assert.ok(b.right>b.left&&b.bottom>b.top);}}}finally{await task.destroy();}
 });
+
+test('numeric highlights ignore partial values and retain the exact PDF offsets of a valid occurrence',()=>{
+ const items=[{str:'93.2%, −3.2%, '},{str:'3.'},{str:'2%.'}];
+ assert.equal(citationExcerpt(items.slice(0,1),1,'3.2%').status,'missing');
+ const match=citationExcerpt(items,1,'3.2%');
+ assert.equal(match.status,'matched');
+ assert.deepEqual(Array.from(match.match.ranges,r=>[r.itemIndex,r.start,r.end]),[[1,0,2],[2,0,2]]);
+ assert.equal(citationExcerpt([...items,{str:' 3.2%'}],1,'3.2%').status,'ambiguous');
+});

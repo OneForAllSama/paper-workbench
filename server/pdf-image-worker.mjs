@@ -1,3 +1,4 @@
+import {cMapUrl} from './pdf-cmaps.mjs';
 import {parentPort,workerData} from 'node:worker_threads';
 import {createRequire} from 'node:module';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 const root=path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 let task;
 try{
- task=getDocument({data:workerData.data,useSystemFonts:true,isEvalSupported:false,standardFontDataUrl:path.join(root,'standard_fonts/'),wasmUrl:path.join(root,'wasm/')});
+ task=getDocument({data:workerData.data,cMapUrl,cMapPacked:true,useSystemFonts:true,isEvalSupported:false,standardFontDataUrl:path.join(root,'standard_fonts/'),wasmUrl:path.join(root,'wasm/')});
  const pdf=await task.promise;
  if(workerData.page>pdf.numPages)throw Error('Page outside PDF');
  const page=await pdf.getPage(workerData.page),natural=page.getViewport({scale:1});

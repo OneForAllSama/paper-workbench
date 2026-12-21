@@ -1,3 +1,4 @@
+import {LocalCMapReader} from './pdf-cmaps.mjs';
 import { createHash, randomUUID } from "node:crypto";
 import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -169,7 +170,7 @@ export async function parsePdf(buffer, filename = "paper.pdf") {
   try {
     // PDF.js in pdf-parse 1.x assumes a zero-offset byte array. Node pooled
     // Buffers can have a nonzero byteOffset and otherwise produce bad XRef errors.
-    parsed = await pdfParse(new Uint8Array(buffer), {
+    parsed = await pdfParse({data: new Uint8Array(buffer), CMapReaderFactory: LocalCMapReader}, {
       max: 250,
       pagerender: async (page) => {
         const content = await page.getTextContent({

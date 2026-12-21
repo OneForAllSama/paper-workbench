@@ -34,6 +34,8 @@ export async function cropPdfToPng(
     url,
     withCredentials: false,
     useSystemFonts: true,
+    cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
+    cMapPacked: true,
   });
   const abort = () => {
     void task.destroy().catch(() => {});

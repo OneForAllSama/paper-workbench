@@ -1,0 +1,16 @@
+.figure-readouts{container-type:inline-size;color:var(--text);border-block:1px solid var(--line);padding:14px 0;margin:20px 0;min-width:0}
+.figure-readouts>header{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:14px}
+.figure-readouts .readout-page,.chart-page-link{display:inline-flex;align-items:center;gap:4px;cursor:pointer;border:1px solid var(--line);border-radius:6px;padding:5px 8px;background:var(--panel);color:var(--accent);font-size:12px;line-height:1.5}
+.figure-readouts .readout-page:hover,.chart-page-link:hover{background:var(--tint)}
+.readout-layout{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);align-items:start}
+.readout-original,.readout-data{min-width:0}
+.readout-original .pdf-source-figure{margin:0}
+.readout-original .pdf-source-figure figcaption{display:block;overflow-wrap:anywhere}
+.readout-original .pdf-figure-citation{display:none}
+.readout-data table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;line-height:1.55;font-variant-numeric:tabular-nums}
+.readout-data table :is(th,td){padding:8px 7px;text-align:left;overflow-wrap:anywhere;border:0;border-bottom:1px solid var(--line);font-weight:400}
+.readout-data thead th{background:var(--subtle);font-size:12px;color:var(--secondary)}
+.readout-data tr>:last-child{width:26%;text-align:right}
+.readout-data tbody td:last-child{font-weight:650;font-size:15px;color:var(--accent)}
+.readout-data small{display:block;margin-top:9px;color:var(--secondary);font-size:11px;line-height:1.6}
+@container (min-width:640px){.readout-layout{grid-template-columns:minmax(0,1.15fr) minmax(285px,1fr);gap:20px}}

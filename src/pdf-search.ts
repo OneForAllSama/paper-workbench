@@ -1,4 +1,4 @@
-import {isTextItem,normalizeWithOffsets,indexPdfTextPage} from '../shared/pdf-text.mjs';
+import {literalOffsets,isTextItem,normalizeWithOffsets,indexPdfTextPage} from '../shared/pdf-text.mjs';
 export {indexPdfTextPage} from '../shared/pdf-text.mjs';
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
@@ -37,27 +37,28 @@ export async function buildPdfSearchIndex(document: Pick<PDFDocumentProxy, "numP
   return index;
 }
 
-export function searchPdfText(index: PdfSearchIndex, query: string, limit = 5000): { matches: PdfSearchMatch[]; truncated: boolean } {
+export function searchPdfText(index: PdfSearchIndex, query: string, limit = 5000, overlap = false): { matches: PdfSearchMatch[]; truncated: boolean } {
   const normalized = normalizeWithOffsets(query).text.trim();
   const matches: PdfSearchMatch[] = [];
   if (!normalized) return { matches, truncated: false };
   let truncated = false;
   outer: for (const page of index.pages) {
-    let from = 0;
-    while (from <= page.text.length) {
-      const found = page.text.indexOf(normalized, from);
-      if (found < 0) break;
+    for (const found of literalOffsets(page.text, normalized, overlap)) {
       if (matches.length >= limit) { truncated = true; break outer; }
       const start = page.starts[found], end = page.ends[found + normalized.length - 1];
       const ranges = page.runs.filter(run => run.end > start && run.start < end).map(run => ({
         itemIndex: run.itemIndex, start: Math.max(start, run.start) - run.start, end: Math.min(end, run.end) - run.start,
       })).filter(range => range.end > range.start);
       matches.push({ key: `${page.page}:${found}:${normalized}`, page: page.page, index: matches.length, total: 0, query, ranges });
-      from = found + Math.max(1, normalized.length);
     }
   }
   matches.forEach(match => { match.total = matches.length; });
   return { matches, truncated };
+}
+
+// Source validation counts overlapping occurrences just like the server.
+export function citationMatches(page: PdfIndexedPage, quote: string) {
+  return searchPdfText({pages:[page], pageCount:1, indexed:1, failedPages:[]}, quote, 2, true).matches;
 }
 
 /** Call after TextLayer.render(); raw item indices include marked-content items. */

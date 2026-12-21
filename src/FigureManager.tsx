@@ -52,7 +52,7 @@ export default function FigureManager({paper,initialPage=1,onClose,onSaved}:{pap
       for(const [key,d] of Object.entries(saved.drafts)){if(d.figureId&&!d.dirty){const current=response.figures.find(f=>f.id===d.figureId);if(current)saved.drafts[key]=savedDraft(current,response.figuresRevision);else delete saved.drafts[key];}}
       setState(saved.selected&&saved.drafts[saved.selected]?saved:{selected:first.key,drafts:{...saved.drafts,[first.key]:{...(saved.drafts[first.key]||first),baseFiguresRevision:response.figuresRevision}}});
       const url=new URL(sourceUrl,location.href);url.searchParams.set('revision',response.pdfRevision);
-      task=getDocument({url:url.toString(),withCredentials:false,useSystemFonts:true});const document=await task.promise;if(!disposed){setPdf(document);setLoading(false);}
+      task=getDocument({url:url.toString(),withCredentials:false,useSystemFonts:true,cMapUrl:`${window.location.origin}/api/pdf-cmaps/`,cMapPacked:true});const document=await task.promise;if(!disposed){setPdf(document);setLoading(false);}
     }catch(reason){if(!disposed){setError(reason instanceof Error?reason.message:t('无法打开图表核对','Could not open figure review'));setLoading(false);}}})();
     return()=>{disposed=true;void task?.destroy().catch(()=>{});};
   },[paper.id,sourceUrl]);

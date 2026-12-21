@@ -56,7 +56,7 @@ import { validPdfPosition, type PdfReadingPosition } from "./reading-position";
 import PdfSearchBar from "./PdfSearchBar";
 import PdfOutline from "./PdfOutline";
 import PdfPageNumber from "./PdfPageNumber";
-import { bindPdfTextLayerItems, highlightPdfSearchMatch, indexPdfTextPage, searchPdfText, type PdfSearchMatch, type PdfSearchRect } from "./pdf-search";
+import { bindPdfTextLayerItems, highlightPdfSearchMatch, indexPdfTextPage, citationMatches, type PdfSearchMatch, type PdfSearchRect } from "./pdf-search";
 import {
   annotationColors,
   annotationSegments,
@@ -910,6 +910,8 @@ export default function PdfReader({
       url,
       withCredentials: false,
       useSystemFonts: true,
+      cMapUrl: `${window.location.origin}/api/pdf-cmaps/`,
+      cMapPacked: true,
     });
     (async () => {
       const pdf = await task.promise;
@@ -1122,7 +1124,7 @@ export default function PdfReader({
       if (disposed || request !== citationRequest.current) return;
       finished = true;
       const page = indexPdfTextPage(content.items, pageNumber);
-      const {matches} = searchPdfText({pages:[page],pageCount:1,indexed:1,failedPages:[]},quote,2);
+      const matches = citationMatches(page, quote);
       if (matches.length !== 1) { setCitationStatus(matches.length ? "ambiguous" : "missing"); return; }
       searchLocatedKey.current = "";
       setCitationMatch({...matches[0],key:citationKey});

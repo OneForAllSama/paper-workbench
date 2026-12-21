@@ -1,7 +1,7 @@
 import CitationLink from "./CitationLink";
 import remarkPageCitations from "./remark-page-citations";
 import { paperCitation } from "./paper-citation";
-import { Children, isValidElement, createElement, lazy, Suspense, useMemo, type HTMLAttributes } from "react";
+import { createContext, useContext, Children, isValidElement, createElement, lazy, Suspense, useMemo, type HTMLAttributes } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import { readingSectionId, type ReadingSection } from "./reading-sections";
 import remarkGfm from "remark-gfm";
@@ -13,8 +13,10 @@ import "./markdown-table.css";
 import { t } from "./i18n";
 import type { Figure } from "./types";
 import { figureCaption, type FigureCaptionPresentation } from "./figure-captions";
-import { readingFigureSlots } from "./reading-figures";
+import { readingFigureSlots, boundReadings, type FigureReading } from "./reading-figures";
 import RecoverableFeature from "./RecoverableFeature";
+const FigureReadouts = lazy(() => import("./FigureReadouts"));
+const ChartNavigation = createContext<{pageCount?:number; onPage?: (page:number)=>void}>({});
 const ReadingVisual = lazy(() => import("./ReadingVisual"));
 const PdfFigure = lazy(() => import("./PdfFigure"));
 // Keep the renderer identity stable so unrelated updates do not replace a
@@ -28,10 +30,11 @@ function MarkdownTable({ node: _node, ...props }: HTMLAttributes<HTMLTableElemen
 // Mark remounts every diagram on parent updates, collapsing message height and
 // feeding a scroll/resize loop when the reader reaches the bottom.
 function MarkdownPre({children}: HTMLAttributes<HTMLPreElement> & ExtraProps) {
+  const navigation=useContext(ChartNavigation);
   const code=Children.toArray(children)[0];
   if(isValidElement<{className?:string;children?:string}>(code)) {
     const kind=code.props.className==='language-mermaid'?'mermaid':code.props.className==='language-chart'?'chart':undefined;
-    if(kind && typeof code.props.children==='string')return <RecoverableFeature feature="visual"><Suspense fallback={<p>{t('正在准备图形…','Preparing visual…')}</p>}><ReadingVisual kind={kind} source={code.props.children}/></Suspense></RecoverableFeature>;
+    if(kind && typeof code.props.children==='string')return <RecoverableFeature feature="visual"><Suspense fallback={<p>{t('正在准备图形…','Preparing visual…')}</p>}><ReadingVisual kind={kind} source={code.props.children} {...navigation}/></Suspense></RecoverableFeature>;
   }
   return <pre>{children}</pre>;
 }
@@ -41,6 +44,9 @@ export default function Mark({
   onSource,
   figures,
   pdfUrl,
+  pageCount,
+  pdfRevision,
+  readingRevision,
   figureCaptions,
   captionLanguage,
   sectionNavigation,
@@ -51,6 +57,9 @@ export default function Mark({
   onSource?: (source:'abstract'|'text') => void;
   figures?: Figure[];
   pdfUrl?: string;
+  pageCount?: number;
+  pdfRevision?: string;
+  readingRevision?: string;
   sectionNavigation?: { readingId: string; sections: ReadingSection[]; href: (index: number) => string; onNavigate: (index: number) => void };
   sourceOffset?: number;
 } & FigureCaptionPresentation) {
@@ -70,12 +79,17 @@ export default function Mark({
   }, [sectionNavigation, sourceOffset]);
   const figureSlots = useMemo(() => figures && pdfUrl ? readingFigureSlots(children) : [], [children, !!figures, pdfUrl]);
   if (figures && pdfUrl && figureSlots.length) {
-    const parts: { text: string; start: number; figure?: string }[] = [];
+    const parts: { text: string; start: number; figure?: string; rows?: FigureReading[]; stale?: boolean }[] = [];
     let cursor = 0;
     for (const match of figureSlots) {
       parts.push({ text: children.slice(cursor, match.start), start: cursor });
-      parts.push({ text: "", start: match.start, figure: match.id });
-      cursor = match.end;
+      const linked = figures.filter(f => f.id === match.id);
+      const figure = linked.length === 1 ? linked[0] : undefined;
+      const revisions = new Set([pdfRevision, readingRevision, figure?.source?.pdfRevision].filter(Boolean));
+      const stale = revisions.size > 1 || !!(pageCount && figure && figure.page > pageCount);
+      const table = figure && !stale ? boundReadings(children.slice(match.end), figure) : undefined;
+      parts.push({text:"",start:match.start,figure:match.id,rows:table?.rows,stale});
+      cursor = match.end + (table?.length || 0);
     }
     parts.push({ text: children.slice(cursor), start: cursor });
     return (
@@ -83,20 +97,19 @@ export default function Mark({
         {parts.map((part, i) => {
           if (!part.figure)
             return (
-              <Mark key={i} onPage={onPage} onSource={onSource} sectionNavigation={sectionNavigation} sourceOffset={sourceOffset + part.start}>
+              <Mark key={i} pageCount={pageCount} onPage={onPage} onSource={onSource} sectionNavigation={sectionNavigation} sourceOffset={sourceOffset + part.start}>
                 {part.text}
               </Mark>
             );
           const figure = figures.find((f) => f.id === part.figure);
+          if (part.stale) return <p key={i} role="status">{t("图表与当前 PDF 版本不一致，无法核对原图。","Figure unavailable for this PDF revision.")}</p>;
+          const image = figure && <PdfFigure
+            url={pdfUrl} page={figure.page} crop={figure.crop}
+            {...figureCaption(figure, {figureCaptions,captionLanguage})} onOpenPage={onPage}
+          />;
           return figure ? (
             <RecoverableFeature key={`${i}:${pdfUrl}`} feature="figure" onExit={onPage ? () => onPage(figure.page) : undefined}><Suspense fallback={<p>{t("正在加载原文图表…", "Loading source figure…")}</p>}>
-              <PdfFigure
-                url={pdfUrl}
-                page={figure.page}
-                crop={figure.crop}
-                {...figureCaption(figure, { figureCaptions, captionLanguage })}
-                onOpenPage={onPage}
-              />
+              {part.rows ? <FigureReadouts figure={figure} rows={part.rows} onPage={onPage}>{image}</FigureReadouts> : image}
             </Suspense>
             </RecoverableFeature>
           ) : (
@@ -109,6 +122,7 @@ export default function Mark({
     );
   }
   return (
+    <ChartNavigation.Provider value={{pageCount,onPage}}>
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath, remarkCjkEmphasis, ...(onPage || onSource ? [remarkPageCitations] : [])]}
       rehypePlugins={[rehypeKatex]}
@@ -137,5 +151,6 @@ export default function Mark({
     >
       {children}
     </ReactMarkdown>
+    </ChartNavigation.Provider>
   );
 }
