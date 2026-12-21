@@ -236,10 +236,11 @@ test.describe("Repeatable UI acceptance", () => {
     await expect(dialog.getByLabel("API Base URL")).toHaveValue(
       "https://api.anthropic.com",
     );
+    await dialog.locator("summary").filter({hasText:"模型列表、视觉能力与思考参数"}).click();
     await dialog
-      .getByLabel("预填模型列表")
+      .getByLabel("手动编辑模型列表")
       .fill("test-model\ntest-reasoning\ntest-fast");
-    await dialog.getByLabel("模型名称").fill("test-model");
+    await dialog.getByLabel("当前默认模型（可选手动输入）").fill("test-model");
     await dialog.locator(".advanced-settings summary").click();
     await dialog.getByLabel("单次模型请求超时（秒）", { exact: true }).fill("240");
     await dialog.getByLabel("API Key", { exact: true }).fill("fake-e2e-key");
@@ -262,12 +263,12 @@ test.describe("Repeatable UI acceptance", () => {
     await expect(dialog.getByText("已配置", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "添加连接" }).click();
     await dialog.getByLabel("连接名称").fill("Second connection");
-    await dialog.getByLabel("模型名称").fill("other-model");
-    await dialog.getByLabel("预填模型列表").fill("other-model\nother-fast");
+    await dialog.getByLabel("当前默认模型（可选手动输入）").fill("other-model");
+    await dialog.getByLabel("手动编辑模型列表").fill("other-model\nother-fast");
     await dialog.getByRole("button", { name: "保存配置" }).click();
     await expect(dialog.getByText("配置已保存")).toBeVisible();
     await dialog.getByRole("button", { name: /Test connection/ }).click();
-    await expect(dialog.getByLabel("预填模型列表")).toHaveValue(
+    await expect(dialog.getByLabel("手动编辑模型列表")).toHaveValue(
       "test-model\ntest-reasoning\ntest-fast",
     );
     await expect(dialog.getByText("已配置", { exact: true })).toBeVisible();

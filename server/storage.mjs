@@ -196,9 +196,18 @@ export class Store {
     const metaRows = this.db.prepare("SELECT key, value FROM meta").all();
     if (!metaRows.length) return null;
     const meta = Object.fromEntries(metaRows.map((row) => [row.key, row.value]));
+    // Older payloads may lack an ID. Preserve their actual SQLite key across
+    // restarts so edits and deletes address the original row, even after reordering.
+    const decodeRow = ({ id, payload }) => {
+      const row = JSON.parse(payload);
+      if (!row.id || typeof row.id !== "string") this._rowKeys.set(row, id);
+      return row;
+    };
+    // node:sqlite can truncate TEXT at an embedded NUL in extracted PDF text.
+    // Read the original UTF-8 bytes, including any text after that character.
     const pagesByPaper = new Map(
       this.db
-        .prepare("SELECT paper_id, text, pages FROM paper_pages")
+        .prepare("SELECT paper_id, CAST(text AS BLOB) AS text, pages FROM paper_pages")
         .all()
         .map((row) => [row.paper_id, row]),
     );
@@ -206,19 +215,19 @@ export class Store {
       .prepare("SELECT id, payload FROM papers ORDER BY position ASC")
       .all()
       .map((row) => {
-        const paper = JSON.parse(row.payload);
+        const paper = decodeRow(row);
         const body = pagesByPaper.get(row.id);
         if (body) {
-          if (body.text !== null) paper.text = body.text;
+          if (body.text !== null) paper.text = Buffer.from(body.text.buffer, body.text.byteOffset, body.text.byteLength).toString("utf8");
           if (body.pages !== null) paper.pages = JSON.parse(body.pages);
         }
         return paper;
       });
     const readTable = (table) =>
       this.db
-        .prepare(`SELECT payload FROM ${table} ORDER BY position ASC`)
+        .prepare(`SELECT id, payload FROM ${table} ORDER BY position ASC`)
         .all()
-        .map((row) => JSON.parse(row.payload));
+        .map(decodeRow);
     const data = this._hydrateData({
       version: Number(meta.schema_version || 3),
       papers,

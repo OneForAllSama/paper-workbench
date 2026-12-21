@@ -492,7 +492,11 @@ test("Anthropic contract and model failure sanitization", async (t) => {
 });
 
 test("local API rejects cross-origin requests, DNS rebinding hosts and malformed input", async (t) => {
-  const { api, base } = await fixture(t);
+  // Exercise the real static middleware even when tests run before the UI build.
+  const dist = await mkdtemp(path.join(os.tmpdir(), "paper-workbench-shell-"));
+  t.after(() => rm(dist, { recursive: true, force: true }));
+  await writeFile(path.join(dist, "index.html"), "<!doctype html><title>Workbench</title>");
+  const { api, base } = await fixture(t, { dist });
   const navigationHeaders = { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
   const shell = await new Promise((resolve, reject) => {
     http.get(base + "/", { headers: navigationHeaders }, result => {

@@ -116,7 +116,13 @@ test('fit-to-window contains a tall source crop in both dimensions and resets pa
   const canvas=modal.locator('canvas[data-rendered="true"]'),area=modal.locator('.pdf-figure-lightbox-scroll');
   const fit=async()=>{
     await expect(canvas).toBeVisible();
-    await expect.poll(async()=>canvas.evaluate(el=>{const c=el.getBoundingClientRect(),a=el.closest('.pdf-figure-lightbox-scroll')!.getBoundingClientRect();return c.left>=a.left&&c.right<=a.right+1&&c.top>=a.top&&c.bottom<=a.bottom+1;})).toBeTruthy();
+    // Zoom replaces the canvas. Read both bounds from the same live frame.
+    await expect.poll(() => area.evaluate(container => {
+      const current = container.querySelector('canvas[data-rendered="true"]');
+      if (!current) return false;
+      const c = current.getBoundingClientRect(), a = container.getBoundingClientRect();
+      return c.width > 0 && c.height > 0 && c.left >= a.left && c.right <= a.right + 1 && c.top >= a.top && c.bottom <= a.bottom + 1;
+    })).toBeTruthy();
     const measure=await area.evaluate(el=>({height:el.clientHeight,scroll:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth}));
     expect(measure.scroll).toBeLessThanOrEqual(measure.height+1);expect(measure.scrollWidth).toBeLessThanOrEqual(measure.width+1);
   };

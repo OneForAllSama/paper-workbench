@@ -77,7 +77,7 @@ export default function FigureManager({paper,initialPage=1,onClose,onSaved}:{pap
     }catch(reason){if(!disposed&&!(reason instanceof Error&&reason.name==='RenderingCancelledException'))setError(t('此页渲染失败，请换页后重试。','This page could not render. Switch pages and retry.'));}})();
     return()=>{disposed=true;task?.cancel();for(const c of canvasHost.current?.querySelectorAll('canvas')||[]){c.width=0;c.height=0;}};
   },[pdf,page,width]);
-  useEffect(()=>{const source=canvasHost.current?.querySelector('canvas'),target=preview.current,crop=draft.crop;if(!source||!target||!crop||!rendered)return;const w=Math.max(1,Math.round(source.width*crop.width)),h=Math.max(1,Math.round(source.height*crop.height));const scale=Math.min(1,600/w);target.width=Math.max(1,Math.round(w*scale));target.height=Math.max(1,Math.round(h*scale));target.getContext('2d')?.drawImage(source,source.width*crop.x,source.height*crop.y,w,h,0,0,target.width,target.height);},[draft.crop,rendered]);
+  useEffect(()=>{const source=canvasHost.current?.querySelector('canvas'),target=preview.current,crop=draft.crop;if(!source?.width||!source.height||!target||!crop||!rendered)return;const w=Math.max(1,Math.round(source.width*crop.width)),h=Math.max(1,Math.round(source.height*crop.height));const scale=Math.min(1,600/w);target.width=Math.max(1,Math.round(w*scale));target.height=Math.max(1,Math.round(h*scale));target.getContext('2d')?.drawImage(source,source.width*crop.x,source.height*crop.y,w,h,0,0,target.width,target.height);},[draft.crop,rendered]);
   useEffect(()=>{
     const container=stage.current,canvas=canvasHost.current?.querySelector('canvas');
     if(!sourceNavigationPending.current||!rendered||!container||canvas?.dataset.sourcePage!==String(page))return;

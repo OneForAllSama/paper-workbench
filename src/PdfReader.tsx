@@ -645,7 +645,7 @@ export default function PdfReader({
     dismissedSelection.current=lastSelection.current; setSelectionMenu(null); setInlineResult(null); setNoteEditor(null);
     setSelectionQuestion(""); setDraftFolded(false); setDraftRestoring(false); setDraftLocationUnavailable(false); setAnnotationError("");
   };
-  useEffect(() => { clearSelectionDraft(); }, [url, paperId]);
+  useEffect(() => { clearSelectionDraft(); }, [url, paperId, language, active]);
   useEffect(() => () => { draftRestoreToken.current++; cancelAnimationFrame(draftRestoreFrame.current); }, []);
   const updateDraftChip = () => {
     const element=host.current;if(!element)return;

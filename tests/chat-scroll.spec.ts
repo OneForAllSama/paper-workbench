@@ -108,3 +108,56 @@ test('an old focus refresh cannot erase an API answer that finishes while its ch
  await expect(page.locator('.messages')).toContainText('A question sent after the old refresh began.');
  await expect(composer(page)).toHaveValue('');expect(f.calls).toHaveLength(1);
 });
+
+test('a second live answer during a pending refresh is fetched without refocusing', async ({page}) => {
+  const f = await setup(page);
+  // Drive the event stream deterministically while a real chat GET is held.
+  await page.addInitScript(() => {
+    class TestEvents extends EventTarget {
+      onmessage?: (event: MessageEvent) => void;
+      receive = (event: Event) => this.onmessage?.(event as MessageEvent);
+      constructor() {
+        super();
+        window.addEventListener('workspace-test', this.receive);
+      }
+      close() { window.removeEventListener('workspace-test', this.receive); }
+    }
+    Object.defineProperty(window, 'EventSource', {value: TestEvents});
+  });
+  const notify = (type: string, revision: number) => page.evaluate(({type, revision}) => {
+    const data = JSON.stringify(type === 'change'
+      ? {type, revision, scopes: ['chats'], paperIds: ['alpha']}
+      : {type, revision});
+    window.dispatchEvent(new MessageEvent('workspace-test', {data}));
+  }, {type, revision});
+  await page.goto('/zh/?paper=alpha');
+  await open(page);
+  await notify('connected', 1);
+  const session = f.conversations.alpha[0];
+  const append = (content: string) => session.messages.push({id: content, role: 'assistant', content});
+  const held: Route[] = [];
+  await page.route('**/api/chats?**', route => { held.push(route); }, {times: 1});
+  append('External one');
+  const snapshot = structuredClone(session);
+  await notify('change', 2);
+  await expect.poll(() => held.length).toBe(1);
+  append('External two');
+  await notify('change', 3);
+  await held[0].fulfill({json: {conversationId: snapshot.id, messages: snapshot.messages}});
+  await expect(scroller(page)).toContainText('External two');
+  await expect(scroller(page).getByText('External one', {exact: true})).toHaveCount(1);
+
+  append('While disconnected');
+  await notify('connected', 4);
+  await expect(scroller(page)).toContainText('While disconnected');
+
+  await composer(page).fill('A local question');
+  await page.getByRole('button', {name: '发送问题', exact: true}).click();
+  await expect.poll(() => f.calls.length).toBe(1);
+  append('External during send');
+  await notify('change', 5);
+  await f.reply();
+  await expect(scroller(page)).toContainText('External during send');
+  await expect(scroller(page)).toContainText('The arriving answer gives new evidence.');
+  await expect(scroller(page).getByText('A local question', {exact: true})).toHaveCount(1);
+});

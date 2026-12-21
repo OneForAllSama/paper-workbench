@@ -108,12 +108,12 @@ test('a copied subscription task does not mark BibTeX or a changed question as c
 test('saving connection settings holds the same lock and publishes the confirmed profile once',async({page})=>{
  const f=await setup(page,{configured:true});await page.getByRole('button',{name:'生成新版本',exact:true}).click();await open(page);
  await manageModels(page);const dialog=page.getByRole('dialog',{name:'模型与 API',exact:true});
- await dialog.getByLabel('模型名称',{exact:true}).fill('model-c');await dialog.getByRole('button',{name:'保存配置',exact:true}).click();
+ await dialog.getByLabel('当前默认模型（可选手动输入）',{exact:true}).fill('model-c');await dialog.getByRole('button',{name:'保存配置',exact:true}).click();
  const overview=page.locator('.reading-overview').getByLabel('切换当前模型',{exact:true});await expect(overview).toBeDisabled();
- await expect(dialog.getByLabel('模型名称',{exact:true})).toBeDisabled();
+ await expect(dialog.getByLabel('当前默认模型（可选手动输入）',{exact:true})).toBeDisabled();
  await expect.poll(()=>f.requests.filter(r=>r.path==='/settings').length).toBe(1);const call=f.requests.find(r=>r.path==='/settings')!;expect(call.body.profiles[0].model).toBe('model-c');
  await call.route.fulfill({json:{...f.settings,model:'model-c',profiles:[{...f.settings.profiles[0],model:'model-c'}]}});
- await expect(dialog.getByText('配置已保存到本机服务端，重启后仍保留。',{exact:true})).toBeVisible();await expect(dialog.getByLabel('模型名称',{exact:true})).toBeEnabled();
+ await expect(dialog.getByText('配置已保存到本机服务端，重启后仍保留。',{exact:true})).toBeVisible();await expect(dialog.getByLabel('当前默认模型（可选手动输入）',{exact:true})).toBeEnabled();
  await dialog.getByRole('button',{name:'关闭模型设置',exact:true}).click();await expect(overview).toHaveValue(JSON.stringify(['connection','model-c']));await expect(modelTrigger(page)).toContainText('model-c');
 });
 
@@ -124,5 +124,5 @@ test('pending model choices cannot open a settings editor with a stale profile',
  expect(f.requests.filter(r=>r.path==='/settings')).toHaveLength(1);
  await f.requests.find(r=>r.path==='/settings')!.route.fulfill({json:{...f.settings,model:'model-b',profiles:[{...f.settings.profiles[0],model:'model-b'}]}});
  await expect(modelMenu(page)).toHaveCount(0);await manageModels(page);
- const dialog=page.getByRole('dialog',{name:'模型与 API',exact:true});await expect(dialog.getByRole('button',{name:'保存配置',exact:true})).toBeEnabled();await expect(dialog.getByLabel('模型名称',{exact:true})).toHaveValue('model-b');
+ const dialog=page.getByRole('dialog',{name:'模型与 API',exact:true});await expect(dialog.getByRole('button',{name:'保存配置',exact:true})).toBeEnabled();await expect(dialog.getByLabel('当前默认模型（可选手动输入）',{exact:true})).toHaveValue('model-b');
 });

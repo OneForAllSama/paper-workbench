@@ -76,6 +76,7 @@ const searchText = (paper) =>
 
 export async function createApp({
   dataDir = process.env.DATA_DIR || path.resolve(".local-data"),
+  dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist"),
   download = secureDownload,
   fetchImpl,
 } = {}) {
@@ -1484,10 +1485,6 @@ export async function createApp({
   );
   app.use("/api", (_request, _response, next) =>
     next(new ApiError("API route not found.", 404)),
-  );
-  const dist = path.resolve(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "../dist",
   );
   app.use(express.static(dist, { dotfiles: "deny" }));
   app.use((request, response, next) => {

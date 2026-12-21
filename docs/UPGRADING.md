@@ -56,6 +56,8 @@ The full copy includes model keys, local endpoints, PDFs, chat attachments and `
 
 ## Upgrade
 
+On first startup with a legacy library, the server imports `store.json` into `store.sqlite`. It keeps the JSON file unchanged. All subsequent edits go to SQLite. Stop the service and back up the entire data directory before changing versions. Switching back to an older build that reads JSON would hide edits made after migration.
+
 Read the target release notes first, especially changes to storage. This project is actively developed; there is no guarantee that an older build can read a newer store.
 
 With the service stopped and the full backup complete:

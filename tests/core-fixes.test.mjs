@@ -45,7 +45,7 @@ test('SQLite store migrates legacy store.json losslessly and persists incrementa
           title: 'Attention Is All You Need',
           authors: ['Vaswani'],
           abstract: 'We propose a new simple network architecture.',
-          text: 'Full text',
+          text: 'Full text\0with embedded NUL and 中文',
           pages: [{ number: 1, text: 'Page 1 body' }, { number: 2, text: 'Page 2 body' }],
           tags: [],
           pageCount: 2,
@@ -74,6 +74,7 @@ test('SQLite store migrates legacy store.json losslessly and persists incrementa
 
     const reopened = await new Store(dir).init();
     assert.equal(reopened.paper('p-1')?.favorite, true);
+    assert.equal(reopened.paper('p-1')?.text, legacy.papers[0].text);
     assert.equal(reopened.paper('p-1')?.pages[1]?.text, 'Page 2 body');
     assert.equal(reopened.data.chats[0]?.content, 'Hello');
     assert.equal(reopened.data.annotations[0]?.quote, 'network');
@@ -364,4 +365,49 @@ test('Network SSRF guards and Demo section URL preservation work cleanly', async
     readingSectionUrl('http://localhost:4318/zh/?demo=1&paper=demo-1', 'demo-1', 'v1', 2),
     'http://localhost:4318/zh/?demo=1&paper=demo-1#reading=v1&section=2',
   );
+});
+
+test('legacy messages keep their SQLite identity across edits, reordering and paper deletion', async t => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const legacy = {
+    version: 2,
+    papers: [{id: 'p', title: 'Paper', authors: [], tags: [], text: 'Text'}],
+    conversations: [{id: 'c', paperId: 'p', title: 'Initial conversation'}],
+    chats: [
+      {role: 'user', paperId: 'p', conversationId: 'c', content: 'Original'},
+      {role: 'assistant', paperId: 'p', conversationId: 'c', content: 'Answer'},
+      {id: 'keep', role: 'user', paperId: null, content: 'Unrelated'},
+    ],
+  };
+  const file = path.join(dir, 'store.json');
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const migrated = await new Store(dir).init();
+  migrated.close();
+
+  const edited = await new Store(dir).init();
+  try {
+    edited.data.chats[0].content = 'Edited';
+    edited.data.chats.reverse();
+    await edited.save();
+  } finally { edited.close(); }
+
+  const app = await createApp({dataDir: dir});
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  try {
+    assert.deepEqual(app.locals.store.data.chats.map(m => m.content), ['Unrelated', 'Answer', 'Edited']);
+    const result = await fetch('http://127.0.0.1:' + server.address().port + '/api/papers/p', {method: 'DELETE'});
+    assert.equal(result.status, 200);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    app.locals.store.close();
+  }
+  const reopened = await new Store(dir).init();
+  try {
+    assert.deepEqual(reopened.data.chats, [legacy.chats[2]]);
+    assert.deepEqual(reopened.data.conversations, []);
+    assert.deepEqual(reopened.data.papers, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), legacy);
+  } finally { reopened.close(); }
 });

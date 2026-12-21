@@ -40,7 +40,13 @@ for(const interactive of [false,true])test(`${interactive?'interactive':'article
   await page.goto('/zh/?paper='+paper.id);
   const close=page.getByRole('button',{name:'关闭助手',exact:true});if(await close.isVisible())await close.click();
   const citations=page.locator('.reading-prose');
-  const selected=citations.getByRole('button',{name:'原始摘要',exact:true}).nth(7);await selected.scrollIntoViewIfNeeded();
+  await expect(page.locator('.abstract-text')).toHaveText('已保存的中文摘要。');
+  const selected=citations.getByRole('button',{name:'原始摘要',exact:true}).nth(7);
+  // The initial language switch can replace the article while it is scrolling.
+  await expect(async () => {
+    await selected.scrollIntoViewIfNeeded();
+    await expect(selected).toBeInViewport();
+  }).toPass({timeout: 10_000});
   const before=await selected.evaluate(el=>el.getBoundingClientRect().top);
   await selected.click();
   await expect(page.locator('.abstract-text')).toHaveText(source);

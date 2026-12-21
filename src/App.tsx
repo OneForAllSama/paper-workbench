@@ -196,7 +196,9 @@ export default function App() {
     changeCompanion(open ? "notebook" : companionRef.current === "notebook" ? null : companionRef.current);
   }
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
-  const [annotationsLoading, setAnnotationsLoading] = useState(false);
+  // The notebook can mount before the fetch effect runs on a deep link.
+  const [annotationsLoadedFor, setAnnotationsLoadedFor] = useState<string>();
+  const annotationsLoading = !!paper && annotationsLoadedFor !== paper.id;
   const [annotationFocus, setAnnotationFocus] = useState<{
     id: string;
     nonce: number;
@@ -303,6 +305,7 @@ export default function App() {
   const submittedQuery = useRef("");
   const paperMutation = useRef(0);
   const annotationMutation = useRef(0);
+  const chatMutation = useRef(0);
   const chatContext = useRef({ paperId: undefined as string | undefined, conversationId: undefined as string | undefined, key: chatDraftKey() });
   const attachedImages=chatImages[chatContext.current.key]||[];
   const pendingChats = useRef(new Set<string>());
@@ -352,7 +355,7 @@ export default function App() {
     if (view !== "paper" || !paper?.id) return;
     const id = paper.id;
     let disposed = false;
-    setAnnotationsLoading(true);
+    setAnnotationsLoadedFor(undefined);
     setAnnotations([]);
     setSelectedAnnotationId(undefined);
     setAnnotationFocus(undefined);
@@ -364,7 +367,7 @@ export default function App() {
         if (!disposed) setError(e.message);
       })
       .finally(() => {
-        if (!disposed) setAnnotationsLoading(false);
+        if (!disposed) setAnnotationsLoadedFor(id);
       });
     return () => {
       disposed = true;
@@ -449,50 +452,78 @@ export default function App() {
         response.result.source?.kind,
     };
   }
-  // Live SSE sync replaces fixed 4-second polling. External agent updates
-  // push lightweight invalidations and the client fetches only affected slices.
-  const latestSyncRef = useRef<{ view: View; paperId?: string; conversationId?: string; conversationBusy: boolean }>({ view, paperId: paper?.id, conversationId, conversationBusy });
-  latestSyncRef.current = { view, paperId: paper?.id, conversationId, conversationBusy };
+  // Keep one event stream open. Coalesce invalidations that arrive while a
+  // snapshot is being fetched or the conversation is changing.
+  const latestSyncRef = useRef({ view, paperId: paper?.id, conversationBusy, chatting });
+  latestSyncRef.current = { view, paperId: paper?.id, conversationBusy, chatting };
+  const resumeSync = useRef<() => void>(() => {});
   useEffect(() => {
     if (demo) return;
-    let disposed = false, pending = false, lastFocusSync = 0;
-    const syncPaper = async (id: string, slices: { paper?: boolean; chat?: boolean; annotations?: boolean }) => {
-      if (disposed || pending) return;
+    type Slices = { paper?: boolean; chat?: boolean; annotations?: boolean };
+    let queued: (Slices & { id: string }) | undefined;
+    let disposed = false, pending = false, connected = false;
+    const flush = async () => {
+      if (disposed || pending || !queued) return;
       const state = latestSyncRef.current;
-      if (state.view !== "paper" || state.paperId !== id || state.conversationBusy) return;
+      const { id } = queued;
+      if (state.view !== "paper" || state.paperId !== id || paperRef.current !== id) {
+        queued = undefined;
+        return;
+      }
+      const context = chatContext.current;
+      if (state.conversationBusy || state.chatting || pendingChats.current.has(context.key)) return;
+      const slices = queued;
+      queued = undefined;
       pending = true;
-      const revision = paperMutation.current, annotationRevision = annotationMutation.current, context = chatContext.current;
+      const revision = paperMutation.current, annotationRevision = annotationMutation.current;
+      const chatRevision = chatMutation.current;
+      const current = () => !disposed && paperRef.current === id;
       try {
         if (slices.paper) {
           const r = await api<{ paper: Paper }>(`/papers/${encodeURIComponent(id)}`);
-          if (!disposed && paperRef.current === id && revision === paperMutation.current) {
+          if (current() && revision === paperMutation.current) {
             setPaper((old) => JSON.stringify(old) === JSON.stringify(r.paper) ? old : r.paper);
             setPapers((old) => old.map((item) => item.id === r.paper.id ? r.paper : item));
           }
         }
-        if (slices.chat) {
-          const cid = latestSyncRef.current.conversationId;
+        if (slices.chat && current() && chatContext.current === context) {
+          const cid = context.conversationId;
           const c = await api<{ messages: Message[]; conversationId?: string }>(
             `/chats?paperId=${encodeURIComponent(id)}${cid ? `&conversationId=${encodeURIComponent(cid)}` : ""}`,
           );
-          if (!disposed && paperRef.current === id && !pendingChats.current.has(context.key) && chatContext.current === context) {
+          // A local send may have started AND finished while this GET was pending.
+          if (current() && chatRevision === chatMutation.current && chatContext.current === context && !pendingChats.current.has(context.key)) {
             if (!cid && c.conversationId) activateChat(id, c.conversationId, true);
             setChat((old) => JSON.stringify(old) === JSON.stringify(c.messages) ? old : c.messages);
           }
         }
-        if (slices.annotations) {
+        if (slices.annotations && current()) {
           const notes = await api<{ annotations: Annotation[] }>(`/papers/${encodeURIComponent(id)}/annotations`);
-          if (!disposed && paperRef.current === id && annotationRevision === annotationMutation.current)
+          if (current() && annotationRevision === annotationMutation.current)
             setAnnotations((old) => JSON.stringify(old) === JSON.stringify(notes.annotations) ? old : notes.annotations || []);
         }
       } catch {
         /* Visible requests surface their own actionable errors. */
       } finally {
         pending = false;
+        void flush();
       }
     };
+    const syncPaper = (id: string, slices: Slices) => {
+      if (queued?.id !== id) queued = { id };
+      queued.paper ||= slices.paper;
+      queued.chat ||= slices.chat;
+      queued.annotations ||= slices.annotations;
+      void flush();
+    };
+    resumeSync.current = flush;
     const unsubscribe = subscribeWorkspaceEvents((event) => {
-      if (disposed || event.type !== "change") return;
+      if (disposed) return;
+      if (event.type === "connected") {
+        // Reconnects have no replay. Reconcile anything missed offline.
+        if (!connected) { connected = true; return; }
+        void refresh().catch(() => {});
+      }
       const state = latestSyncRef.current;
       const scopes = new Set(event.scopes || []);
       const touchesPaper = (id: string) => !event.paperIds?.length || event.paperIds.includes(id);
@@ -507,9 +538,7 @@ export default function App() {
       }
     });
     const onFocus = () => {
-      const now = Date.now();
-      if (document.hidden || now - lastFocusSync < 2000) return;
-      lastFocusSync = now;
+      if (document.hidden) return;
       const state = latestSyncRef.current;
       if (state.view === "paper" && state.paperId) {
         void syncPaper(state.paperId, { paper: true, chat: true, annotations: true });
@@ -518,10 +547,14 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => {
       disposed = true;
+      resumeSync.current = () => {};
       unsubscribe();
       window.removeEventListener("focus", onFocus);
     };
   }, [demo]);
+  useEffect(() => {
+    if (!conversationBusy && !chatting) resumeSync.current();
+  }, [view, paper?.id, conversationId, conversationBusy, chatting]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -857,6 +890,7 @@ export default function App() {
     const metadata = context.paperId && passage ? passageMetadata(passage) : submitted.contextPolicy === "omit" ? null : undefined;
     const pendingId = `stream-${crypto.randomUUID()}`;
     setChat([...previous, { role: "user", content: message, ...(images.length?{images:images.map(image=>({id:image.id,name:image.name,url:`data:${image.mimeType};base64,${image.data}`}))}:{}), ...(metadata ? { metadata } : {}) }, {id:pendingId,role:"assistant",content:"",streaming:true,streamStatus:"reading"}]);
+    chatMutation.current++;
     pendingChats.current.add(context.key);
     setChatting(true);
     setError("");
@@ -889,7 +923,13 @@ export default function App() {
     } catch (e) {
       if (chatContext.current.key === context.key) {
         setError((e as Error).message);
-        setChat(xs => xs.map(item => item.id === pendingId ? {...item,streaming:false,streamError:(e as Error).message} : item));
+        setChat(xs => {
+          const preview = xs.find(item => item.id === pendingId);
+          if (!preview) return xs;
+          // A failed request with no output belongs only in the retryable draft.
+          if (!preview.content && !preview.reasoning?.length) return previous;
+          return xs.map(item => item.id === pendingId ? { ...item, streaming: false, streamError: (e as Error).message } : item);
+        });
         setDraft(readChatDraft(context.key));
       }
     } finally {
@@ -1040,6 +1080,7 @@ export default function App() {
     if(result.conversationId!==binding.conversationId)throw new Error(t('返回的问答会话不匹配。','The returned conversation does not match this task.'));
     const completed=completeQuestionTask(binding,result.messages);
     if(chatContext.current!==context||context.paperId!==binding.paperId||context.conversationId!==binding.conversationId||pendingChats.current.has(context.key))return completed;
+    chatMutation.current++;
     // Keep replies already received after this refresh started. A stale GET
     // must not remove newer answers, optimistic messages or the current draft.
     setChat(old=>{const known=new Set(old.map(message=>message.id).filter(Boolean));const added=result.messages.filter(message=>message.id?!known.has(message.id):!old.some(item=>item.role===message.role&&item.content===message.content));return added.length?[...old,...added]:old;});
@@ -1735,6 +1776,7 @@ export default function App() {
       />
       <button
         className="mobile-menu icon-button"
+        aria-expanded={mobileNav}
         aria-label={t("展开导航")}
         onClick={() => setMobileNav(!mobileNav)}
       >
