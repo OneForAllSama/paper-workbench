@@ -29,6 +29,14 @@ function publicResult(paper) {
   };
 }
 
+function readPapers(data) {
+  let list;
+  try { list = JSON.parse(data); } catch { return; }
+  if (!Array.isArray(list) || !list.length || list.length > 15) return;
+  const papers = list.map(publicResult);
+  if (papers.every(Boolean)) return papers;
+}
+
 export function arxivCache(directory) {
   const file = join(directory, 'arxiv-search.sqlite');
   const memory = new Map();
@@ -62,6 +70,38 @@ export function arxivCache(directory) {
   }
 
   return {
+    // A browser may still have a search card after a service restart. Resolve
+    // its exact ID and revision from canonical public metadata, never from a
+    // local duplicate or caller-provided title. Reads do not renew the TTL.
+    findPublic(id, matches, selection) {
+      if (typeof id !== 'string' || !id.startsWith('arxiv:') || id.length > 100 ||
+          arxivId('https://arxiv.org/abs/' + id.slice(6)) !== id.slice(6)) return;
+      const isMatch = p => p.id === id && matches(p);
+      const now = Date.now();
+      // A newer search can replace a query while an older card is open.
+      // Apply the same age, metadata and revision checks to active selections.
+      if (selection && fresh(selection.time, now, DAY)) {
+        const active = publicResult(selection.paper);
+        if (active && isMatch(active)) return active;
+      }
+      for (const {time, papers} of memory.values()) {
+        if (!fresh(time, now, DAY) || papers.length > 15) continue;
+        const paper = papers.find(isMatch);
+        if (paper) return publicResult(paper);
+      }
+      return access(false, (db, time) => {
+        // Only parse candidate rows, one bounded query at a time. A substring
+        // hit alone is never sufficient to identify a paper.
+        const rows = db.prepare(`SELECT papers FROM searches
+          WHERE time > ? AND time <= ? AND length(CAST(papers AS BLOB)) <= ?
+          AND instr(papers, ?) > 0 ORDER BY time DESC, rowid DESC LIMIT ?`)
+          .iterate(time - DAY, time, MAX_BYTES, JSON.stringify(id), LIMIT);
+        for (const row of rows) {
+          const paper = readPapers(row.papers)?.find(isMatch);
+          if (paper) return paper;
+        }
+      });
+    },
     // Only the explicit failure path may use a result older than one minute.
     get(query, { freshOnly = false } = {}) {
       const key = digest(query), now = Date.now();
@@ -72,10 +112,8 @@ export function arxivCache(directory) {
         const row = db.prepare('SELECT time, papers FROM searches WHERE digest = ? AND time > ? AND length(CAST(papers AS BLOB)) <= ?')
           .get(key, time - (freshOnly ? MINUTE : DAY), MAX_BYTES);
         if (!row || row.time > time) return;
-        const list = JSON.parse(row.papers);
-        if (!Array.isArray(list) || !list.length || list.length > 15) return;
-        const papers = list.map(publicResult);
-        if (papers.every(Boolean)) return { time:row.time, papers };
+        const papers = readPapers(row.papers);
+        if (papers) return { time:row.time, papers };
       });
       if (stored && (!previous || previous.time <= stored.time)) {
         remember(key, stored);

@@ -24,11 +24,21 @@ async function directory(t) {
 }
 
 function search(app, source = 'arxiv', q = query, policy = '') {
+  return request(app, '/api/search?source=' + source + '&q=' + encodeURIComponent(q) + '&cache=' + encodeURIComponent(policy));
+}
+
+function request(app, url, body) {
   const req = new IncomingMessage(new Socket());
   const res = new ServerResponse(req);
-  req.url = '/api/search?source=' + source + '&q=' + encodeURIComponent(q) + '&cache=' + encodeURIComponent(policy);
+  req.url = url;
   req.headers = { host: 'localhost' };
-  req.method = 'GET';
+  req.method = body ? 'POST' : 'GET';
+  if (body) {
+    const bytes = Buffer.from(JSON.stringify(body));
+    req.headers['content-type'] = 'application/json';
+    req.headers['content-length'] = String(bytes.length);
+    req.push(bytes);
+  }
   req.complete = true;
   req.push(null);
   return new Promise((resolve, reject) => {
@@ -36,6 +46,68 @@ function search(app, source = 'arxiv', q = query, policy = '') {
     app(req, res, reject);
   });
 }
+
+test('an open integrity card survives a service restart without reauthorizing scoring or extending the original TTL', async t => {
+  const dataDir = await directory(t);
+  const start = Date.now();
+  const clock = t.mock.method(Date, 'now', () => start);
+  const app = await createApp({dataDir, download:async () => ({buffer:Buffer.from(xml)})});
+  const {papers:[paper]} = await search(app);
+  const source = {id:paper.searchScoreId, revision:paper.impactRevision};
+  const analyze = '/api/integrity/analyze';
+  let networkCalls = 0;
+  const denied = async () => { networkCalls++; throw new Error('Unexpected download'); };
+  clock.mock.mockImplementation(() => start + 86_399_999);
+  const reopened = await createApp({dataDir, download:denied, fetchImpl:denied});
+  reopened.locals.store.data.papers.push({...paper, title:'Private duplicate', source:'pdf'});
+  const result = await request(reopened, analyze, source);
+  assert.equal(result.status, 200);
+  assert.equal(result.title, paper.title);
+  assert.equal(result.scope, 'abstract');
+  assert.equal((await request(reopened, '/api/search/score', {...source,version:'v1'})).status, 404);
+  for (const altered of [{id:'arxiv:hep-th/9901001v3'}, {revision:'0'.repeat(64)}]) {
+    assert.equal((await request(reopened, analyze, {...source,...altered})).status, 409);
+    assert.equal((await request(reopened, '/api/integrity/records', {...source,...altered, consent:true})).status, 409);
+  }
+  assert.equal((await request(reopened, analyze, {...source,title:'Arbitrary text'})).status, 400);
+  clock.mock.mockImplementation(() => start + 86_400_000);
+  assert.equal((await request(reopened, analyze, source)).status, 409);
+  assert.equal((await request(app, analyze, source)).status, 409);
+  assert.equal(networkCalls, 0);
+});
+
+test('an active integrity card survives a changed result and a broken disk cache until its original deadline', async t => {
+  const dataDir = await directory(t);
+  await writeFile(join(dataDir, file), 'not a database');
+  const start = Date.now();
+  const clock = t.mock.method(Date, 'now', () => start);
+  let calls = 0;
+  const app = await createApp({dataDir, download:async () => {
+    calls++;
+    if (calls === 2) throw new ApiError('arXiv offline', 502);
+    return {buffer:Buffer.from(calls === 1 ? xml : xml.replace('Public Synthetic', 'Updated Synthetic'))};
+  }});
+  const {papers:[original]} = await search(app);
+  const analyze = '/api/integrity/analyze';
+  const source = {id:original.searchScoreId, revision:original.impactRevision};
+  clock.mock.mockImplementation(() => start + 10_000);
+  assert.equal((await search(app)).papers[0].impactRevision, source.revision);
+  clock.mock.mockImplementation(() => start + 60_000);
+  assert.equal((await search(app)).searchStatus.kind, 'fallback');
+  clock.mock.mockImplementation(() => start + 120_000);
+  const {papers:[updated]} = await search(app, 'arxiv', query, 'refresh');
+  assert.equal(updated.searchScoreId, source.id);
+  assert.notEqual(updated.impactRevision, source.revision);
+  const next = {...source, revision:updated.impactRevision};
+  clock.mock.mockImplementation(() => start + 86_399_999);
+  assert.equal((await request(app, analyze, source)).title, original.title);
+  assert.equal((await request(app, analyze, next)).title, updated.title);
+  assert.equal((await request(app, analyze, {...source, revision:'0'.repeat(64)})).status, 409);
+  clock.mock.mockImplementation(() => start + 86_400_000);
+  assert.equal((await request(app, analyze, source)).status, 409);
+  assert.equal((await request(app, analyze, next)).status, 200);
+  assert.equal(calls, 3);
+});
 
 test('disk holds only canonical public arXiv metadata under an exact query hash', async t => {
   const dir = await directory(t);
@@ -53,6 +125,14 @@ test('disk holds only canonical public arXiv metadata under an exact query hash'
   ]}));
   const reopened = arxivCache(dir);
   assert.deepEqual(reopened.get(query), {time, papers});
+  const active = {time, paper:{...papers[0], title:'Selected revision', notes:'PRIVATE_NOTES'}};
+  assert.deepEqual(reopened.findPublic(papers[0].id, () => true, active), {...papers[0], title:active.paper.title});
+  assert.deepEqual(reopened.findPublic(papers[0].id, p => p.title === papers[0].title, active), papers[0]);
+  assert.equal(reopened.findPublic(papers[0].id, () => false, active), undefined);
+  assert.equal(reopened.findPublic(papers[0].id, p => p.title === privatePaper.title, {time,paper:privatePaper}), undefined);
+  assert.deepEqual(arxivCache(dir).findPublic(papers[0].id, () => true), papers[0]);
+  assert.equal(reopened.findPublic('arxiv:' + papers[0].id, () => true), undefined);
+  assert.equal(reopened.findPublic(papers[0].id, () => false), undefined);
   assert.equal(reopened.get(query.toLowerCase()), undefined);
   assert.doesNotMatch((await readFile(join(dir, file))).toString(), /PRIVATE/);
   if (process.platform !== 'win32') assert.equal((await stat(join(dir,file))).mode & 0o077, 0);

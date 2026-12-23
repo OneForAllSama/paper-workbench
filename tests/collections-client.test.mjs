@@ -347,3 +347,228 @@ test('Discover keeps live and cached citations separate from predictions and ign
     win.close();
   }
 });
+
+test('integrity screening is opt-in, excludes local items, keeps notices separate and cancels stale results',async t=>{
+  const {JSDOM}=require('jsdom');
+  const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
+  const {useIntegrity}=load('src/IntegrityPanel.tsx');
+  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/zh/'});
+  const win=dom.window,doc=win.document;
+  const calls=[];
+  let finish;
+  const fetch=async(url,init)=>{
+    assert.equal(url,'/api/integrity/records');
+    const data=JSON.parse(init.body);
+    calls.push(data);
+    if(data.id==='arxiv:slow')await new Promise(resolve=>{finish=resolve;});
+    return Response.json({target:{status:data.id==='arxiv:clean'?'clear':'notice',notices:[]},references:[]});
+  };
+  for(const [key,value] of Object.entries({window:win,document:doc,location:win.location,IS_REACT_ACT_ENVIRONMENT:true,fetch})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,writable:true,value});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  const root=createRoot(doc.querySelector('#root'));
+  let ctl;
+  function Screen(){
+    ctl=useIntegrity(true);
+    return React.createElement('div',null,ctl.options,ctl.controls);
+  }
+  const item=id=>({id,searchScoreId:'arxiv:'+id,impactRevision:'public-'+id,title:'Public title',abstract:'not transmitted by the client'});
+  const rows=[item('clean'),item('notice'),{id:'private',title:'Private title'}];
+  const filter=value=>act(async()=>{const select=doc.querySelector('select');select.value=value;select.dispatchEvent(new win.Event('change',{bubbles:true}));});
+  try{
+    await act(async()=>root.render(React.createElement(Screen)));
+    await act(async()=>ctl.accept(rows,false));
+    assert.equal(calls.length,0);
+    await act(async()=>doc.querySelector('input[type=checkbox]').click());
+    assert.deepEqual(calls,rows.slice(0,2).map(p=>({id:p.searchScoreId,revision:p.impactRevision,consent:true,refIntegrity:true,referenceDois:[]})));
+    await filter('review');
+    assert.deepEqual(ctl.list(rows),[rows[1]]);
+    await filter('missing');
+    assert.deepEqual(ctl.list(rows),[rows[2]]);
+    await act(async()=>{ctl.reset();ctl.accept([item('slow')],false);});
+    assert.equal(calls.length,3);
+    await act(async()=>{ctl.reset();ctl.accept([item('slow')],true);finish();});
+    assert.equal(calls.length,3);
+    assert.match(doc.body.textContent,/公开记录 0\/1/);
+    assert.doesNotMatch(doc.body.textContent,/批量核查/);
+  } finally {await act(async()=>root.unmount());win.close();}
+});
+
+test('integrity dialog reconnects in place, never repeats remote work and retains a good report',async t=>{
+  const {JSDOM}=require('jsdom');
+  const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
+  const {useIntegrity}=load('src/IntegrityPanel.tsx');
+  const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/zh/',pretendToBeVisual:true});
+  const win=dom.window,doc=win.document;
+  const analysis={signals:[],metrics:[],configs:[],referenceDois:[]};
+  const posts=[];
+  let connected=false,remote=true,probes=0,reconnect;
+  const timer=win.setTimeout.bind(win);
+  win.setTimeout=(cb,ms,...args)=>{
+    if(ms===1000){reconnect=cb;return 0;}
+    return timer(cb,ms,...args);
+  };
+  const fetch=async(url,init)=>{
+    if(url==='/api/integrity'){
+      probes++;
+      if(!connected)throw new TypeError('offline');
+      return Response.json({online:true,binary:true});
+    }
+    const body=JSON.parse(init.body);
+    posts.push(url.endsWith('/records')?'records':body.pdf?'pdf':'metadata');
+    const checkedAt='2026-12-23T00:00:00Z';
+    if(url.endsWith('/records'))return Response.json({checkedAt,references:[],target:remote?
+      {source:'Crossref',status:'clear',notices:[],title:'Original record'}:{status:'unavailable',notices:[]}});
+    if(!body.pdf)return Response.json({scope:'abstract',analysis,checkedAt});
+    return Response.json(remote?{scope:'text',analysis,pageCount:18,checkedAt,
+      figures:{status:'empty',scanned:0,truncated:false,duplicates:[]}}:{scope:'abstract',pdfIssue:'missing',analysis,checkedAt});
+  };
+  for(const [key,value] of Object.entries({window:win,document:doc,location:win.location,IS_REACT_ACT_ENVIRONMENT:true,fetch})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,writable:true,value});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  const root=createRoot(doc.querySelector('#root'));
+  let ctl;
+  function Screen(){ctl=useIntegrity(true);return ctl.dialog||null;}
+  const button=label=>[...doc.querySelectorAll('button')].find(x=>x.textContent.includes(label));
+  const click=label=>act(async()=>button(label).click());
+  const wake=()=>act(async()=>win.dispatchEvent(new win.Event('online')));
+  try{
+    await act(async()=>root.render(React.createElement(Screen)));
+    await act(async()=>ctl.open({id:'vig',title:'ViG',searchScoreId:'arxiv:2405.18425v2',impactRevision:'public'}));
+    assert.match(doc.body.textContent,/正在自动重连/);
+    assert.equal(doc.querySelector('.ic-dialog a').href,'https://arxiv.org/pdf/2405.18425v2');
+    assert.equal(button('联网查通告与引用').disabled,true);
+    assert.deepEqual(posts,[]);
+    connected=true;
+    await act(async()=>reconnect());
+    assert.doesNotMatch(doc.body.textContent,/正在自动重连/);
+    assert.deepEqual(posts,['metadata']);
+    await click('联网查通告与引用');
+    await click('核查全文与图片');
+    assert.match(doc.body.textContent,/Original record/);
+    assert.match(doc.body.textContent,/18 页/);
+    connected=false;
+    await wake();
+    assert.equal(button('重新查询记录').disabled,true);
+    assert.equal(button('核查全文与图片').disabled,true);
+    assert.equal(button('JSON').disabled,false);
+    connected=true;
+    await click('立即重连');
+    await wake();
+    assert.equal(button('重新查询记录').disabled,false);
+    assert.equal(button('核查全文与图片').disabled,false);
+    assert.deepEqual(posts,['metadata','records','pdf']);
+    remote=false;
+    await click('重新查询记录');
+    assert.match(doc.body.textContent,/保留上次的记录/);
+    await click('核查全文与图片');
+    assert.match(doc.body.textContent,/上次的全文报告/);
+    assert.match(doc.body.textContent,/18 页/);
+    assert.match(doc.body.textContent,/Original record/);
+    await act(async()=>doc.querySelector('[aria-label="关闭核查"]').click());
+    const count=probes;
+    await wake();
+    assert.equal(probes,count);
+  } finally {await act(async()=>root.unmount());win.close();}
+});
+
+test('official verification requires an explicit click and retains separate per-crop, per-provider findings',async t=>{
+  const {JSDOM}=require('jsdom');
+  const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
+  const {IntegrityVerification}=load('src/IntegrityVerification.tsx');
+  const win=new JSDOM('<div id="root"></div>',{url:'http://localhost/zh/'}).window;
+  const doc=win.document,calls=[];
+  const fetch=async(url,init)=>{
+    const body=JSON.parse(init.body);
+    calls.push({url,body});
+    const {provider}=body;
+    return Response.json({provider,status:'ok',checkedAt:'2026-12-23T10:00:00Z',...(provider==='google'?
+      {likelihood:'MEDIUM',signals:[{type:'c2pa',outcome:'NOT_DETECTED'}]}:
+      {signals:[{type:'synthid',outcome:'detected'}]})});
+  };
+  for(const [key,value] of Object.entries({window:win,document:doc,location:win.location,IS_REACT_ACT_ENVIRONMENT:true,fetch})){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{configurable:true,writable:true,value});
+    t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});
+  }
+  const root=createRoot(doc.querySelector('#root'));
+  let current;
+  function Screen(){
+    const [audit,setAudit]=React.useState({figures:{previews:[{label:'Page 1',id:'one'},{label:'Page 2',id:'two'}]}});
+    current=audit;
+    return React.createElement(IntegrityVerification,{audit,save:setAudit,caps:{openai:true,google:true}});
+  }
+  const click=label=>act(async()=>[...doc.querySelectorAll('button')].find(x=>x.textContent.includes(label)).click());
+  try{
+    await act(async()=>root.render(React.createElement(Screen)));
+    await act(async()=>doc.querySelector('[aria-label="Page 2"]').click());
+    await click('OpenAI');
+    assert.ok(doc.querySelector('a[href="https://platform.openai.com/api-keys"]'));
+    assert.ok(doc.querySelector('a[href="https://openai.com/form/content-provenance-api/"]'));
+    assert.equal(calls.length,0);
+    await click('发送此图至');
+    assert.match(doc.body.textContent,/SynthID · 检出/);
+    await click('Google Verify AI');
+    assert.ok(doc.querySelector('a[href^="https://docs.google.com/forms/"]'));
+    assert.match(doc.body.textContent,/GOOGLE_CLOUD_PROJECT/);
+    assert.equal(calls.length,1);
+    await click('发送此图至');
+    assert.match(doc.body.textContent,/AI 生成可能性 · 中等/);
+    assert.match(doc.body.textContent,/SynthID · 检出/);
+    assert.deepEqual(calls,['openai','google'].map(provider=>({url:'/api/integrity/verify',body:{provider,id:'two',consent:true}})));
+    assert.equal(current.figures.previews[0].results,undefined);
+    await act(async()=>doc.querySelector('[aria-label="Page 1"]').click());
+    assert.doesNotMatch(doc.body.textContent,/AI 生成可能性 · 中等|SynthID · 检出/);
+    assert.equal(calls.length,2);
+  }finally{await act(async()=>root.unmount());win.close();}
+});
+
+test('a missing PDF never claims 0/7 or failed metrics, computed differences are reviewable',()=>{
+  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  const {TextEvidence,CheckSummary,summarize}=load('src/IntegrityEvidence.tsx');
+  const previous=global.window;
+  try {
+    global.window={location:{pathname:'/zh/',hostname:'localhost'},localStorage:{getItem:()=>null}};
+    const audit={scope:'abstract',pdfIssue:'missing',analysis:{signals:[],metrics:[],configs:[],referenceDois:[]}};
+    const render=()=>renderToStaticMarkup(React.createElement(React.Fragment,null,
+      React.createElement(CheckSummary,{audit}),React.createElement(TextEvidence,{audit})));
+    assert.match(render(),/缺少正文/);
+    assert.doesNotMatch(render(),/0\/7|已扫描|已核算/);
+    audit.scope='text';delete audit.pdfIssue;
+    audit.analysis.observations=[{label:'AP',value:'13.0',evidence:'Baseline'}];
+    assert.equal(summarize({audit}).covered,1);
+    assert.match(render(),/此项暂时无法判断/);
+    audit.analysis.averages=[{label:'Model B',values:[10,20],expected:15,reported:18,mismatch:true,evidence:'Row B'}];
+    audit.analysis.deltas=[{label:'AP',expected:1,reported:1,mismatch:false,from:20,to:21,evidence:'Row A'}];
+    audit.binaryEvidence={status:'ok',inconsistent:false};
+    assert.equal(summarize({audit}).covered,2);
+    assert.equal(summarize({audit}).review,true);
+    assert.match(render(),/3 组已核算/);
+    assert.match(render(),/均值需复核/);
+    assert.match(render(),/差值相符/);
+  }finally{if(previous===undefined)delete global.window;else global.window=previous;}
+});
+
+test('Metacheck shows module results independently of PDF text and never interprets an outage as a pass',()=>{
+  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  const {MetacheckEvidence}=load('src/IntegrityEvidence.tsx');
+  const previous=global.window;
+  try {
+    global.window={location:{pathname:'/zh/',hostname:'localhost'},localStorage:{getItem:()=>null}};
+    const audit={scope:'missing'};
+    const render=()=>renderToStaticMarkup(React.createElement(MetacheckEvidence,{audit}));
+    assert.equal(render(),'');
+    audit.metacheck={status:'ok',checks:[{key:'stat_check',detail:'<b>One test</b>'}]};
+    const markup=render();
+    assert.match(markup,/统计检验与 p 值/);
+    assert.match(markup,/1 \/ 6/);
+    assert.match(markup,/&lt;b&gt;One test/);
+    audit.metacheck={status:'unavailable',checks:[]};
+    assert.match(render(),/未完成/);
+    assert.doesNotMatch(render(),/通过|One test/);
+  }finally{if(previous===undefined)delete global.window;else global.window=previous;}
+});

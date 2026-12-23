@@ -5,6 +5,7 @@ import {registerWorkspaceBackup} from './workspace-backup.mjs';
 import {registerDemoWorkspace} from './demo-workspace.mjs';
 import { impactFields, registerImpactRoutes, searchScoring } from './impact.mjs';
 import { registerImpactDemo } from './impact-demo.mjs';
+import { registerIntegrity } from './integrity.mjs';
 import {registerMetadataRoutes} from './metadata-routes.mjs';
 import {groundCitations} from './citation-grounding.mjs';
 import { reportInputMode, reportImageBatchSize } from "./report-evidence.mjs";
@@ -196,19 +197,31 @@ export async function createApp({
   // Scoring a batch can outlive the one-minute arXiv search cache. Keep recent
   // results in memory so the score endpoint never needs arbitrary client text.
   const searchSelections = new Map();
-  const getSearchPaper = (id, revision) => searchSelections.get(id + "/" + revision);
-  function searchResult(paper) {
+  const getSelection = (id, revision) => searchSelections.get(id + "/" + revision);
+  const getSearchPaper = (id, revision) => getSelection(id, revision)?.paper;
+  function searchResult(paper, retrievedAt) {
     const {impactRevision} = impactFields(paper);
     const key = paper.id + "/" + impactRevision;
     // Keep scores attached to the bounded selection, not to the query cache.
-    const entry = searchSelections.get(key) || { ...paper };
+    const previous = searchSelections.get(key);
+    const entry = previous?.paper || { ...paper };
     searchSelections.delete(key);
-    searchSelections.set(key, entry);
+    // Replaying a cached result must not renew its integrity lifetime.
+    searchSelections.set(key, { paper: entry, time: Math.max(previous?.time ?? 0, retrievedAt) });
     if (searchSelections.size > 1500) searchSelections.delete(searchSelections.keys().next().value);
     return { ...paper, ...impactFields(entry), searchScoreId: paper.id, searchScores: cachedSearchScores(entry) };
   }
   const cachedSearchScores = registerImpactRoutes(app, { store, wrap, paperById, fetchImpl, getSearchPaper });
   registerImpactDemo(app, { store, wrap, fetchImpl });
+  // Reopening an integrity report may recover public metadata across a
+  // restart. It must not re-authorize NAIP scoring without an active search.
+  registerIntegrity(app, {store, wrap, paperById, searchOffline, fetchImpl, download,
+    getSearchPaper(id, revision) {
+      if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) return;
+      return searchCache.findPublic(id, paper => impactFields(paper).impactRevision === revision,
+        getSelection(id, revision));
+    },
+  });
   registerMetadataRoutes(app,{store,wrap,paperById,fetchImpl});
   const bodyOf = (request) => {
     if (
@@ -634,12 +647,13 @@ export async function createApp({
       });
       if (source === "local")
         return send(local);
-      let remote;
+      let remote, retrievedAt;
       const warnings = [];
       const cached = refresh ? undefined : searchCache.get(query, { freshOnly: !prefer });
       try {
         if (cached && (cached.papers.length || !only)) {
           remote = cached.papers;
+          retrievedAt = cached.time;
           if (only || Date.now() - cached.time >= 60000)
             searchStatus = {kind: "cached", time: cached.time, offline: searchOffline};
         } else if (only) {
@@ -647,12 +661,14 @@ export async function createApp({
           remote = [];
         } else {
           remote = await searchArxiv(query, download);
-          searchCache.put(query, { time: Date.now(), papers: remote });
+          retrievedAt = Date.now();
+          searchCache.put(query, { time: retrievedAt, papers: remote });
         }
       } catch (error) {
         const fallback = searchCache.get(query);
         if (fallback?.papers.length) {
           remote = fallback.papers;
+          retrievedAt = fallback.time;
           searchStatus = {kind:"fallback", time:fallback.time};
           warnings.push("arXiv is unavailable. Showing cached results from the last 24 hours.");
         } else {
@@ -668,7 +684,7 @@ export async function createApp({
         citationSource = citations.provider;
         snapshot = citations.read(query, remote);
       }
-      remote = remote.map(searchResult);
+      remote = remote.map(paper => searchResult(paper, retrievedAt));
       if (source === "arxiv") return send(remote, warnings);
       // A local duplicate can display the public result's score only if this
       // search actually returned the same arXiv record and the metadata match.

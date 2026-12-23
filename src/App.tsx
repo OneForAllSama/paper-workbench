@@ -1,6 +1,7 @@
 import LocalSearchOptions from './LocalSearchOptions';
 import {ImpactAction, ImpactBadge, type ImpactUpdate} from './PaperImpact';
 import type {CitationSearch} from './SearchCitations';
+import {useIntegrity} from './IntegrityPanel';
 import {useSearchScoring, type SearchScoring} from './SearchScoring';
 import {compareImpact, matchLibraryResults} from './collections';
 import WorkspaceBackup from './WorkspaceBackup';
@@ -148,6 +149,7 @@ export default function App() {
     if (demo && ['discover','research','usage'].includes(initial.view)) return 'library';
     return initial.view;
   });
+  const integrity = useIntegrity(!demo);
   const scoring = useSearchScoring(!demo && view === "discover");
   const [libraryLoaded,setLibraryLoaded]=useState(false);
   const [showBackup,setShowBackup]=useState(false);
@@ -803,6 +805,7 @@ export default function App() {
     ++searchToken.current;
     setSearchNotice(undefined);
     scoring.reset();
+    integrity.reset();
     setSearching(false);
     setResults(null);
   }
@@ -810,6 +813,7 @@ export default function App() {
     const url=new URL(location.href);
     if(url.searchParams.has('cached')){
       url.searchParams.delete('cached');
+      url.searchParams.delete('inspect');
       url.searchParams.delete('sort');
       history.replaceState(history.state,'',url);
     }
@@ -830,6 +834,7 @@ export default function App() {
     const token = ++searchToken.current;
     setSearchNotice(undefined);
     scoring.reset();
+    integrity.reset();
     setQuery(q);
     setSearching(true);
     setRankByImpact(false);
@@ -848,6 +853,14 @@ export default function App() {
       if (token === searchToken.current) {
         const found = demo ? r.papers : matchLibraryResults(r.papers, papers);
         setResults(found);
+        if (!demo) integrity.accept(found, !!r.scoring?.cacheOnly);
+        // A cached deep link only selects an existing public card. No PDF,
+        // registry or external verification request runs without a click.
+        if (!demo && cache==='only'){
+          const id=new URLSearchParams(location.search).get('inspect');
+          const selected=id&&found.find(p=>p.searchScoreId==='arxiv:'+id);
+          if(selected)integrity.open(selected);
+        }
         if (!demo) scoring.accept(found, r.scoring, {
           query:q, citationSource:r.citationSource, citations:r.citations,
           sort:cache==='only'?new URLSearchParams(location.search).get('sort'):null,
@@ -1482,7 +1495,7 @@ export default function App() {
   const canRank = !demo && (view === 'saved' || (view === 'discover' && results !== null));
   const searchMessage = view==="discover" && results!==null && !searching ? searchNotice : undefined;
   const scoredSearch = view === "discover" && results !== null && scoring.ready;
-  const list = scoredSearch ? scoring.list(filteredList) :
+  const list = scoredSearch ? scoring.list(integrity.list(filteredList)) :
     canRank && rankByImpact ? [...filteredList].sort(compareImpact) : filteredList;
   const applyImpact: ImpactUpdate = (reviewed, impact) => {
     // A concurrent bookmark or edit must not be overwritten by the reviewed snapshot.
@@ -1842,6 +1855,7 @@ export default function App() {
       className={`app-shell ${demo ? "is-demo" : ""} ${view !== "paper" ? "expanded-navigation" : ""} ${view === "paper" && (assistant || notebook) ? "has-assistant-dock" : ""}`}
       style={{ "--assistant-width": `${dockWidth}px` } as CSSProperties}
     >
+      {!demo && integrity.dialog}
       <input
         ref={fileRef}
         type="file"
@@ -2083,6 +2097,7 @@ export default function App() {
                       >
                         <BookOpen size={15} /> {t("阅读论文")}
                       </button>
+                      {!demo && integrity.action(paper)}
                       <PaperFolderButton key={paper.id} paperId={paper.id}/>
                       {paper.url && (
                         <a
@@ -2311,7 +2326,7 @@ export default function App() {
                 </aside>
               ) : null}
           </div>
-        ) : view === "library" ? <LibraryWorkspace papers={papers} onScored={applyImpact} settings={settings} onUpdated={updateCurrentPaper} onOpen={openPaper} onFavorite={favorite} onImport={()=>setShowImport(true)}/> : view === "usage" ? <UsagePage settings={settings} onConfigure={()=>setShowSettings(true)}/> : view === "research" ? (
+        ) : view === "library" ? <LibraryWorkspace onCheck={p=>integrity.action(p,true)} papers={papers} onScored={applyImpact} settings={settings} onUpdated={updateCurrentPaper} onOpen={openPaper} onFavorite={favorite} onImport={()=>setShowImport(true)}/> : view === "usage" ? <UsagePage settings={settings} onConfigure={()=>setShowSettings(true)}/> : view === "research" ? (
           <div className="research-page">
             <header className="page-header">
               <div className="breadcrumb">
@@ -2451,6 +2466,7 @@ export default function App() {
                     }
                   }}/>}
                   {!demo && scoring.options}
+                  {!demo && integrity.options}
                   {results === null && (
                     <div className="topic-chips">
                       {welcomeQueries.map(([zh, en]) => (
@@ -2515,6 +2531,7 @@ export default function App() {
                     onClick={()=>search(searchMessage.q,searchMessage.source,'refresh')}>{searchMessage.action}</button>}
                 </div>}
                 {scoredSearch && !searching && scoring.controls}
+                {scoredSearch && !searching && integrity.controls}
                 {canRank && !scoredSearch && !searching && list.length > 0 && <div className="impact-toolbar">
                   <ImpactAction papers={list} onScored={applyImpact} onRank={() => setRankByImpact(true)}/>
                   <select className="collection-sort" aria-label={t("排序", "Sort")}
@@ -2532,6 +2549,7 @@ export default function App() {
                   <div className="paper-list">
                     {list.map((p, i) => (
                       <article className="paper-card" key={p.id || i}>
+                        <div className="ic-card-body">
                         <div
                           className="paper-card-main"
                           role="button"
@@ -2576,6 +2594,8 @@ export default function App() {
                               </span>
                             )}
                           </div>
+                        </div>
+                        {!demo && integrity.action(p)}
                         </div>
                         <div className="card-side">
                           <div
@@ -2623,10 +2643,10 @@ export default function App() {
                       </article>
                     ))}
                   </div>
-                ) : scoredSearch && scoring.filtered && filteredList.length ? (
+                ) : scoredSearch && (scoring.filtered||integrity.filtered) && filteredList.length ? (
                   <div className="score-empty">
-                    {t('暂无符合分数条件的论文。', 'No results meet this score threshold yet.')}
-                    <button className="text-button" onClick={scoring.clearFilter}>{t('清除筛选','Clear filter')}</button>
+                    {t('暂无符合筛选条件的论文。', 'No results match the current filters.')}
+                    <button className="text-button" onClick={()=>{scoring.clearFilter();integrity.clear();}}>{t('清除筛选','Clear filter')}</button>
                   </div>
                 ) : (
                   <div className="empty-state">

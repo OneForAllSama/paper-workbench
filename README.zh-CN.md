@@ -97,6 +97,41 @@ npm run service:stop
 
 **自托管 API**　如果公开接口不可用，或不希望论文离开自己的环境，可以在 CUDA 或内存充足的 CPU 主机上[运行 NAIP v1 服务](tools/naip-api/README.md)，在工作台的 `.env` 中设置 `PAPER_WORKBENCH_NAIP_API_URL` 并重启。弹窗会显示目标地址，工作台只调用这个地址。修改地址后需重新核对和评分。
 
+### 可信度核查
+
+**从零验证**　下载这个分支并解压，在包含 `package.json` 的目录运行以下命令。基础核查只需 Node.js 22.13 或更高版本和 npm，无需已有文库、模型密钥或专用算力。
+
+```sh
+npm ci
+npm run integrity:check
+npm run build
+npm start
+```
+
+自检会启动临时工作台，把一页合成 PDF 送入真实上传接口，核对批大小 32 与 16、F1 84.71% 与 92% 两处预设差异，取回一张 PNG，并清理临时文库。启动后打开[追踪最新研究](http://127.0.0.1:4318/zh/)，点击「可信度核查」即可选择自己的 PDF。
+
+**可选增强**　安装所需组件后重启工作台。安装器会先验收，再补写本地 `.env` 中缺失的设置。
+
+- 本机统计与伦理核查需要启动 Docker 和 Compose v2。运行 `npm run metacheck:up`，首次下载需要联网。需要换端口时在首次安装加 `-- --port 3840`。运行 `npm run metacheck:check` 复验，运行 `npm run metacheck:down` 停止。核查前在「可选本机工具」勾选 Metacheck。
+- 在 macOS 或 Linux 上运行 `python3.12 scripts/setup-integrity-tools.py` 安装 mlscorecheck、paperdiff、Community Forensics 和 ELIES。也可追加 `metrics`、`paperdiff` 或 `figures` 只装一组。加 `--dry-run` 可先查看下载计划。Windows 用户可在 WSL2 中运行整套工具。详见[安装、验收和排错](tools/integrity-experiment/README.md)。
+
+在「追踪最新研究」点「可信度核查」，可输入 DOI、arXiv 编号或粘贴论文片段。搜索卡片、文库和摘要页也能打开同一份核查面板。点 JSON 可导出本次证据，包括原文片段和检查结果，请谨慎分享。
+
+- **发表与引用**。点击「批量核查」，或在当前页面勾选「自动核查公开记录」。仅对公开 arXiv 结果查询 Crossref 和 RefIntegrity。按「需复核」「论文有通告」等筛选，并继续使用 NAIP、被引次数或当前影响力排序。手动核对本地原文中的 DOI 前可展开查看待查的前 12 个引用 DOI。请求服务异常、未匹配与未查到通告分别显示。
+- **复现与实验**。提取七类复现线索与训练参数。按可识别的原文核算 Precision、Recall、F1，明确给出的分数增量，以及表注明确的准确率均值。配置了 mlscorecheck 时，若同一二分类测试集的正负例数、准确率、敏感度和特异度明确，会自动核算。配置对照需粘贴参数，缺少同组数值时不判定一致。核查不会执行论文代码或重跑实验。展开可看原文线索。宏平均、交叉验证、多次运行或不同正类可能使单次 F1 公式失效。
+- **全文与图片**。可选择本机 PDF 临时核查，无需导入文库。点击「一键核查全文与图片」后优先读取文库 PDF，或按需下载 arXiv 原文。按钮下会显示下载进度、复现信息、实验一致性和图片检测。正文证据会先于耗时的图片检测出现，点击各项可查看详情。下载停滞时可直接「选本机 PDF 并核查」，单次文件独立出报告。带版本号的公开 PDF 在本机最多缓存 24 小时，缓存上限 128 MiB。文库及临时选择的文件不会写入此缓存。已配置的 Community Forensics 和 ELIES 默认在本机运行，可在「可选本机工具」中关闭。粘贴训练配置后会默认启用已安装的 paperdiff。不同实验中的参数取值可能不同，需结合原文判断。
+- **官方图片核验**。从预览条选一张图，选择 OpenAI 或 Google，再明确点击发送。OpenAI 核对其支持的来源信号，Google Verify AI 返回 AI 生成可能性等级及凭证。只发送所选 PNG 区域，不发送整篇论文。PDF 渲染和裁剪会移除原图的元数据，并可能削弱水印。未检出不能证明图片由人创作。没有 API 权限时，可保存图片后前往 [OpenAI Verify](https://openai.com/verify/) 或 [Google SynthID Detector](https://synthid.com/) 手动核验，两者与本地模型分别显示。
+
+**开通图片核验**　展开「申请与连接 API」查看入口。凭据只保存在工作台服务器的本地 `.env` 中，更新后重启。请勿在聊天或报告中粘贴密钥。
+
+- OpenAI 图片核验在默认限额内可用[项目密钥](https://platform.openai.com/api-keys)，设置 `PAPER_WORKBENCH_OPENAI_VERIFY_KEY`。需要更高限额可[申请图片提额](https://openai.com/form/content-provenance-api/)。
+- Google Verify AI 需要通过[官方文档](https://docs.cloud.google.com/gemini/platform/models/safety/verify-ai)的 Request access 表单申请。准备机构邮箱、项目 ID 和项目编号。获批后设置 `GOOGLE_CLOUD_PROJECT` 和 `GOOGLE_OAUTH_ACCESS_TOKEN`。当前版本使用静态访问令牌，过期需更新。
+- Metacheck 独立运行，勾选「可选本机工具」中的 Metacheck 后再核查 PDF。报告包含统计和伦理模块的摘要。返回摘要的模块数不表示论文通过了几项检查。
+
+证据覆盖数显示有多少类得到可用结果。未覆盖不扣分，核查结果不影响 NAIP。模型置信度不能解释为论文造假概率。面板数据只在当前页面暂存。跨页面保存请先导出报告。
+
+可选本机组件见 [mlscorecheck 与 Metacheck](tools/integrity-experiment/README.md)、[paperdiff](tools/integrity-paperdiff/README.md)、[Community Forensics 与 ELIES](tools/integrity-figures/README.md)。更多输入限制与网络边界见 [API 文档](docs/API.md#integrity-checks)。
+
 ## 选择 AI 使用方式
 
 | | 模型 API | Codex / Claude 会话 |

@@ -80,15 +80,25 @@ export async function modelFetch(url, options) {
   return fetch(url, options);
 }
 
+// A local resolver may synthesize reserved addresses on a VPN. A domain-
+// scoped override keeps other source hostnames out of a public resolver.
+function resolverFor(hostname) {
+  if (hostname === "arxiv.org" || hostname === "export.arxiv.org") {
+    return process.env.PAPER_WORKBENCH_ARXIV_DNS_URL || process.env.DNS_OVER_HTTPS_URL;
+  }
+  return process.env.DNS_OVER_HTTPS_URL;
+}
+
 export async function publicLookup(
   hostname,
   options = {},
   fetchImpl = modelFetch,
 ) {
-  if (!process.env.DNS_OVER_HTTPS_URL) return dns.lookup(hostname, options);
+  const endpointUrl = resolverFor(hostname);
+  if (!endpointUrl) return dns.lookup(hostname, options);
   let resolver;
   try {
-    resolver = new URL(process.env.DNS_OVER_HTTPS_URL);
+    resolver = new URL(endpointUrl);
   } catch {
     throw new ApiError(
       "DNS_OVER_HTTPS_URL must be a valid HTTPS DNS JSON endpoint.",
@@ -134,7 +144,7 @@ export async function publicLookup(
   return options.all ? addresses : addresses[0];
 }
 
-async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
+async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout, signal, onProgress) {
   // The proxy is explicitly configured by the operator. It may be local, but the
   // destination stays pinned to a validated public IP; TLS verifies the original hostname.
   const target = new URL(url);
@@ -162,7 +172,7 @@ async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
           "application/pdf,application/atom+xml,text/html,text/plain;q=0.9,*/*;q=0.1",
         "accept-encoding": "identity",
       },
-      signal: AbortSignal.timeout(Math.max(1, timeout)),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, timeout))]) : AbortSignal.timeout(Math.max(1, timeout)),
       maxRedirections: 0,
     });
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
@@ -186,6 +196,7 @@ async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
         throw new ApiError("Remote file exceeds the download size limit.", 413);
       }
       chunks.push(chunk);
+      onProgress?.(size, Number(result.headers["content-length"]) || 0);
     }
     return {
       buffer: Buffer.concat(chunks),
@@ -198,7 +209,7 @@ async function downloadThroughProxy(url, addresses, proxy, maxBytes, timeout) {
       error.name === "TimeoutError" || error.name === "AbortError"
         ? "Download timed out."
         : "Unable to download through the configured network proxy.",
-      502,
+      error.name === "TimeoutError" || error.name === "AbortError" ? 504 : 502,
     );
   } finally {
     await agent.close();
@@ -290,15 +301,18 @@ export async function validatePublicUrl(input, lookup = publicLookup) {
       : await lookup(hostname, { all: true, verbatim: true });
   } catch (cause) {
     const error = new ApiError("The URL hostname could not be resolved.", 502);
-    if (!process.env.DNS_OVER_HTTPS_URL && ["ENOTFOUND", "EAI_AGAIN"].includes(cause?.code))
+    if (!resolverFor(hostname) && ["ENOTFOUND", "EAI_AGAIN"].includes(cause?.code))
       error.code = "SOURCE_DNS";
     throw error;
   }
   if (
     !addresses.length ||
     addresses.some((item) => !isPublicAddress(item.address))
-  )
-    throw new ApiError("Private and reserved network addresses are blocked.");
+  ) {
+    const error = new ApiError("Private and reserved network addresses are blocked.");
+    error.code = "SOURCE_ADDRESS_BLOCKED";
+    throw error;
+  }
   return { url, addresses };
 }
 
@@ -309,7 +323,7 @@ export async function secureDownload(
     timeout = 25000,
     redirects = 4,
     lookup = publicLookup,
-    requestImpl,
+    requestImpl, signal, onProgress,
   } = {},
 ) {
   let current = input;
@@ -335,7 +349,7 @@ export async function secureDownload(
           addresses,
           proxy,
           maxBytes,
-          deadline - Date.now(),
+          deadline - Date.now(), signal, onProgress,
         )
       : await new Promise((resolve, reject) => {
           const address = addresses[0];
@@ -350,6 +364,7 @@ export async function secureDownload(
                   "application/pdf,application/atom+xml,text/html,text/plain;q=0.9,*/*;q=0.1",
                 "accept-encoding": "identity",
               },
+              signal,
               // Pin validated public IPs so a second DNS resolution cannot rebind to a private host,
               // while retaining all validated dual-stack addresses for IPv6->IPv4 fallback.
               lookup: (_hostname, options, callback) =>
@@ -395,7 +410,10 @@ export async function secureDownload(
                       413,
                     ),
                   );
-                } else chunks.push(chunk);
+                } else {
+                  chunks.push(chunk);
+                  onProgress?.(size, Number(response.headers["content-length"]) || 0);
+                }
               });
               response.on("end", () =>
                 resolve({

@@ -97,6 +97,33 @@ Optionally set `PAPER_WORKBENCH_OPENALEX_API_KEY` or select Semantic Scholar wit
 
 **Self-hosting** — To keep papers within your own infrastructure or handle public Space outages, [run the optional NAIP v1 service](tools/naip-api/README.md) on a CUDA host or a CPU host with enough memory. Set `PAPER_WORKBENCH_NAIP_API_URL` in the workbench’s `.env` and restart. The review dialog displays the destination. The workbench uses that service exclusively. Changing the endpoint requires fresh review and scoring.
 
+### Integrity checks
+
+**Try it from a fresh download** · From the extracted project directory, use Node.js 22.13 or newer and npm. No model, Docker engine, API key, existing library or special compute account is required for this check.
+
+```sh
+npm ci
+npm run integrity:check
+npm run build
+npm start
+```
+
+The check submits a generated one-page PDF to a temporary loopback workbench, detects two deliberate discrepancies (batch 32 vs 16 and F1 84.71% vs 92%), retrieves a PNG preview and removes the temporary library. Open [Discover](http://127.0.0.1:4318/en/) and choose Integrity check to try your own PDF.
+
+If you want local statistics and ethics checks, start Docker with Compose v2 and run `npm run metacheck:up` before `npm start`. For the optional Python tools on macOS or Linux, use `python3.12 scripts/setup-integrity-tools.py`. Both installers test their integrations before adding missing settings to your private `.env`. Restart the workbench after setup. See [setup and verification](tools/integrity-experiment/README.md) for dependencies, ports and troubleshooting.
+
+Open **Integrity check** on Discover, a search card, in the library or on a paper summary. Check a DOI or arXiv ID, paste text, or work with an imported paper. Choose **Check records** for a batch or enable session-only automatic checks of public search results. Filter by review status before applying the existing impact sort and result limit. Checks leave impact predictions unchanged.
+
+The records view distinguishes unmatched publications, lookup failures and notices. Crossref and RefIntegrity receive public titles or identifiers only. Local identifiers require an explicit lookup. Text checks find seven types of reproducibility evidence, compare eligible F1 triplets with precision and recall, and compare matching static settings with pasted configuration. Choose **Check full text and figures** to read the library PDF first or retrieve the public arXiv version. Check download progress and open reproducibility and experiment evidence while image analysis runs. A slow download can be replaced with a separate one-time PDF check. Eligible checks also include explicit score gains and accuracy means defined by a table caption. Installed mlscorecheck runs automatically for a single clearly identified binary test set with both class counts, accuracy, sensitivity and specificity. The checks do not execute the study code or reproduce the experiments. Basic region matching runs locally. The JSON export can include source passages. Keep private reports private.
+
+Choose a PDF for a one-time local analysis without importing it. Versioned public arXiv downloads have a 24-hour on-device cache with a 128 MiB budget. The cache excludes uploads and saved library PDFs. When installed, Community Forensics and ELIES run locally by default. Turn them off in Optional local tools if needed. Pasting a configuration enables the installed paperdiff comparison by default.
+
+For official image checks, select one preview and choose the provider. The explicit send action shares only the displayed PNG crop. [OpenAI](https://developers.openai.com/api/docs/guides/content-provenance) checks for supported OpenAI signals. [Google Verify AI](https://docs.cloud.google.com/gemini/platform/models/safety/verify-ai) reports AI likelihood and C2PA information for authorized Google Cloud projects. Configure PAPER_WORKBENCH_OPENAI_VERIFY_KEY or GOOGLE_CLOUD_PROJECT and GOOGLE_OAUTH_ACCESS_TOKEN in the local .env, then restart. Renew short-lived tokens as needed. Without API access, save the selected image and open [OpenAI Verify](https://openai.com/verify/) or [Google SynthID Detector](https://synthid.com/) for a manual check. Rendering and cropping remove original file metadata and can affect watermarks. A negative result does not establish human authorship.
+
+Coverage measures available evidence. Verify the source version, averaging method and context of any flagged notice or image. Model confidence and similar regions cannot establish misconduct.
+
+Optional local integrations have separate setup guides for [mlscorecheck and Metacheck](tools/integrity-experiment/README.md), [paperdiff](tools/integrity-paperdiff/README.md) and [Community Forensics and ELIES](tools/integrity-figures/README.md). See [API limits and data flows](docs/API.md#integrity-checks).
+
 ## Choose how to use AI
 
 | | Model API | Codex / Claude session |
