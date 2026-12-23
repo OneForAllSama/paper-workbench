@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { load } from 'cheerio';
+import { parseHtml } from './html-document.mjs';
 import { modelFetch } from './network.mjs';
 
 const MAX_REFERENCES = 12;
@@ -164,8 +164,8 @@ async function fromArxiv(id, fetchImpl, signal) {
   try {
     const meta = await cached(fetchImpl, 'https://arxiv.org/abs/' + id, signal, html => {
       if (!html) return null;
-      const $ = load(html);
-      const read = key => $('meta[name="citation_' + key + '"]').first().attr('content');
+      const doc = parseHtml(html);
+      const read = key => doc.querySelector('meta[name="citation_' + key + '"]')?.getAttribute('content');
       if (read('arxiv_id')?.toLowerCase().replace(/v\d+$/, '') !== id) throw new Error('Wrong arXiv record');
       const doi = normalizeDoi(read('doi'));
       return {doi:doi?.startsWith('10.48550/arxiv.') ? null : doi,

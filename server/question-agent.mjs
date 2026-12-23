@@ -1,7 +1,7 @@
 import {currentFigures} from './figures.mjs';
 import {renderPdfImage,validatePdfImageRegion} from './pdf-images.mjs';
 import { extractedPageCount, QUESTION_TOOL_CHARACTER_BUDGET } from './question-pages.mjs';
-import { load } from 'cheerio';
+import { parseHtml } from './html-document.mjs';
 import { ApiError, secureDownload, modelFetch } from './network.mjs';
 import { searchPaperChunks } from './question-context.mjs';
 
@@ -73,15 +73,17 @@ export async function searchPublicWeb(query, { download = secureDownload, fetchI
 }
 
 export function parseWebSearch(html) {
-  const $ = load(html), results = [], seen = new Set();
-  $('.result').each((_index, node) => {
-    const anchor = $(node).find('.result__a');
-    const url = publicLink(anchor.attr('href'), 'https://html.duckduckgo.com');
-    if (!url || seen.has(url) || results.length >= 5) return;
+  const doc = parseHtml(html), results = [], seen = new Set();
+  for (const node of doc.querySelectorAll('.result')) {
+    const anchor = node.querySelector('.result__a');
+    const href = anchor?.getAttribute('href');
+    const url = href && publicLink(href, 'https://html.duckduckgo.com');
+    if (!url || seen.has(url)) continue;
     seen.add(url);
-    results.push({ title: anchor.text().trim().slice(0, 300), url, snippet: $(node).find('.result__snippet').text().trim().slice(0, 1000) });
-  });
-  if (!results.length && !$('.no-results').length && !/No results found/i.test($.text()))
+    results.push({ title: anchor.textContent.trim().slice(0, 300), url, snippet: node.querySelector('.result__snippet')?.textContent.trim().slice(0, 1000) || '' });
+    if (results.length >= 5) break;
+  }
+  if (!results.length && !doc.querySelector('.no-results') && !/No results found/i.test(doc.documentElement.textContent))
     throw new ApiError('Web search is unavailable or returned a verification page. No web results were retrieved.', 502);
   return results;
 }
@@ -162,12 +164,13 @@ export function createQuestionToolbox({ papers, webSearch = false, question = ''
     if (!page) {
       const remote = await download(url, { maxBytes: 2000000, timeout: 15000, signal });
       if (!/text\/(?:html|plain)|application\/xhtml\+xml/i.test(remote.contentType)) throw new ApiError('This URL is not a readable HTML/text webpage. Import PDFs into the library instead.');
-      const $ = load(remote.buffer.toString('utf8'));
-      $('script,style,noscript,nav,header,footer,form,svg').remove();
-      const main = $('main,article').first();
-      const text = (remote.contentType.includes('text/plain') ? remote.buffer.toString('utf8') : (main.length ? main : $('body')).text()).replace(/\s+/g, ' ').trim();
+      const source = remote.buffer.toString('utf8');
+      const doc = remote.contentType.includes('text/plain') ? null : parseHtml(source);
+      doc?.querySelectorAll('script,style,noscript,nav,header,footer,form,svg').forEach(node => node.remove());
+      const main = doc?.querySelector('main,article') ?? doc?.body;
+      const text = (main?.textContent ?? source).replace(/\s+/g, ' ').trim();
       if (!text) throw new ApiError('No readable webpage text was found.');
-      page = { url: remote.url || url, title: $('title').text().trim().slice(0, 300), text };
+      page = { url: remote.url || url, title: doc?.title.trim().slice(0, 300) || '', text };
       webCache.set(url, page);
     }
     const offset = args.offset || 0;

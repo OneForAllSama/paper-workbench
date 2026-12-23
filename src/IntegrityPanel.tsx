@@ -234,7 +234,7 @@ export function useIntegrity(enabled:boolean){
   function action(p:Paper,compact=false){
     const key=keyOf(p),item=items.get(key);
     const status=current===key?t('核查中…','Checking…'):flag(item);
-    return <button type="button" className={compact?'icon-button':'ic-link'} onClick={()=>open(p)} title={name()} aria-label={name()+' · '+p.title}>
+    return <button type="button" className={compact?'icon-button':'ic-link'} onClick={()=>open(p)} title={name()} aria-label={name()} aria-description={p.title}>
       <ShieldCheck size={compact?16:14}/>{!compact&&<>{name()}{status&&<span className={item&&summarize(item).review?'ic-alert':''}> · {status}</span>}</>}
     </button>;
   }

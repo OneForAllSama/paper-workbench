@@ -4,13 +4,14 @@ import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import pdfParse from "pdf-parse/lib/pdf-parse.js";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import * as cheerio from "cheerio";
+import { parseHtml } from "./html-document.mjs";
 import { ApiError, hasConfiguredProxy, modelFetch, secureDownload } from "./network.mjs";
 import { extractPdfAbstract } from "./pdf-abstract.mjs";
 import { authorsFromPdfInfo, metadataNames } from './paper-metadata.mjs';
 
-const institutionMetadata = $ => metadataNames($('meta[name="citation_author_institution"],meta[name="citation_affiliation"]')
-  .map((_, node) => $(node).attr('content')).get());
+const metaValues = (doc, selector) => Array.from(doc.querySelectorAll(selector), node => node.getAttribute("content"));
+const institutionMetadata = doc => metadataNames(metaValues(doc, 'meta[name="citation_author_institution"],meta[name="citation_affiliation"]'));
+const authorMetadata = doc => metaValues(doc, 'meta[name="citation_author"]').map(clean).filter(Boolean);
 
 const clean = (value) =>
   String(value || "")
@@ -350,34 +351,14 @@ export class Ingestor {
       !/text\/html|application\/xhtml|text\/plain/i.test(result.contentType)
     )
       throw new ApiError("This URL does not return a webpage or a PDF.");
-    const $ = cheerio.load(result.buffer.toString("utf8"));
-    const meta = (key) =>
-      $(`meta[name="${key}"],meta[property="${key}"]`).first().attr("content");
-    const title =
-      clean(
-        meta("citation_title") ||
-          meta("og:title") ||
-          $("title").text() ||
-          $("h1").first().text(),
-      ) || url.hostname;
-    const authors = $('meta[name="citation_author"]')
-      .map((_, node) => clean($(node).attr("content")))
-      .get();
-    const abstract = clean(
-      meta("description") ||
-        meta("og:description") ||
-        $(".abstract").first().text(),
-    );
-    $(
-      "script,style,noscript,nav,footer,header,iframe,form,button,svg",
-    ).remove();
-    const main = $("article").first().length
-      ? $("article").first()
-      : $("main").first().length
-        ? $("main").first()
-        : $("body");
-    const text = main
-      .text()
+    const doc = parseHtml(result.buffer.toString("utf8"));
+    const meta = key => doc.querySelector(`meta[name="${key}"],meta[property="${key}"]`)?.getAttribute("content");
+    const title = clean(meta("citation_title") || meta("og:title") || doc.title || doc.querySelector("h1")?.textContent) || url.hostname;
+    const authors = authorMetadata(doc);
+    const abstract = clean(meta("description") || meta("og:description") || doc.querySelector(".abstract")?.textContent);
+    doc.querySelectorAll("script,style,noscript,nav,footer,header,iframe,form,button,svg").forEach(node => node.remove());
+    const main = doc.querySelector("article") || doc.querySelector("main") || doc.body;
+    const text = main.textContent
       .replace(/[ \t]+/g, " ")
       .replace(/\n\s*\n/g, "\n\n")
       .trim()
@@ -390,7 +371,7 @@ export class Ingestor {
       ...this.base(),
       title,
       authors,
-      institutions: institutionMetadata($),
+      institutions: institutionMetadata(doc),
       abstract: abstract || clean(text).slice(0, 1800),
       abstractIsExcerpt: !abstract,
       text,
@@ -411,18 +392,11 @@ export class Ingestor {
         `https://arxiv.org/abs/${identifier}`,
         { maxBytes: 5 * 1024 * 1024 },
       );
-      const $ = cheerio.load(result.buffer.toString("utf8"));
-      const title = clean(
-        $('meta[name="citation_title"]').attr("content") ||
-          $("h1.title")
-            .text()
-            .replace(/^Title:\s*/, ""),
-      );
+      const doc = parseHtml(result.buffer.toString("utf8"));
+      const meta = key => doc.querySelector(`meta[name="${key}"]`)?.getAttribute("content");
+      const title = clean(meta("citation_title") || doc.querySelector("h1.title")?.textContent.replace(/^Title:\s*/, ""));
       const abstract = clean(
-        $("blockquote.abstract")
-          .text()
-          .replace(/^Abstract:\s*/, "") ||
-          $('meta[name="description"]').attr("content"),
+        doc.querySelector("blockquote.abstract")?.textContent.replace(/^Abstract:\s*/, "") || meta("description"),
       );
       if (!title || !abstract)
         throw new ApiError(
@@ -432,16 +406,13 @@ export class Ingestor {
       metadata = {
         title,
         abstract,
-        authors: $('meta[name="citation_author"]')
-          .map((_, el) => clean($(el).attr("content")))
-          .get()
-          .filter(Boolean),
-        institutions: institutionMetadata($),
+        authors: authorMetadata(doc),
+        institutions: institutionMetadata(doc),
         tags: [],
         arxivId: identifier,
         url: `https://arxiv.org/abs/${identifier}`,
         pdfUrl: `https://arxiv.org/pdf/${identifier}`,
-        publishedAt: $('meta[name="citation_date"]').attr("content") || null,
+        publishedAt: meta("citation_date") || null,
         source: "arxiv",
       };
     }
