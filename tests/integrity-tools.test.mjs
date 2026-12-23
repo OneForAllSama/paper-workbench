@@ -33,6 +33,36 @@ test('optional tool setup plans work from a bare download without data or networ
   assert.deepEqual(await readdir(root), ['scripts']);
 });
 
+test('tool setup loads native dependencies before the timed check and stops on import failure', {skip: !python}, async t => {
+  const root = await checkout(t);
+  const program = String.raw`
+import runpy, subprocess
+from unittest.mock import patch
+module = runpy.run_path('scripts/setup-integrity-tools.py')
+python = module['BASE'] / 'metrics/bin/python'
+python.parent.mkdir(parents=True)
+python.touch()
+settings = {'PAPER_WORKBENCH_MLSCORECHECK_PYTHON': str(python)}
+with patch('subprocess.run') as run:
+    module['verify'](['metrics'], settings)
+    preload, integration = run.call_args_list
+    assert preload.args[0][0] == str(python)
+    assert 'mlscorecheck.check.binary' in preload.args[0][-1]
+    assert preload.kwargs['check'] and 20 < preload.kwargs['timeout'] <= 300
+    assert integration.args[0][:2] == ['node', '--test']
+    assert integration.kwargs['check']
+with patch('subprocess.run', side_effect=subprocess.TimeoutExpired('python', 240)) as run:
+    try:
+        module['verify'](['metrics'], settings)
+    except subprocess.TimeoutExpired:
+        assert run.call_count == 1
+    else:
+        raise AssertionError('dependency timeout was ignored')
+`;
+  const result = spawnSync(python, ['-I', '-B', '-c', program], {cwd:root, encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('optional tool setup preserves private settings and rejects mismatched downloads', {skip: !python}, async t => {
   const root = await checkout(t);
   const program = String.raw`

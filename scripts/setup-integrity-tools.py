@@ -31,6 +31,13 @@ TESTS = {
     "paperdiff": ("integrity-paperdiff", "installed standalone paperdiff"),
     "figures": ("integrity-figures", "installed figure detectors"),
 }
+# First-time loading of native libraries can exceed the per-paper timeouts.
+# Do that once in the installer, then run the normal, time-limited checks.
+IMPORTS = {
+    "metrics": "from mlscorecheck.check.binary import check_1_testset_no_kfold",
+    "paperdiff": "from paperdiff import cli",
+    "figures": "import cv2, timm, safetensors.torch, sklearn.cluster, sklearn.neighbors",
+}
 MODEL_URL = ("https://huggingface.co/OwensLab/commfor-model-384/resolve/"
              "6076002bf0d9dd37537f965ee2f06f826c333b61/model.safetensors")
 MODEL_HASH = "b89f36275f3bf5e2b040eee36597a8f19db051bff9a473a9cf7b2466284fb387"
@@ -118,6 +125,12 @@ def verify(tools, settings):
             raise ValueError(f"Tool file missing at {value}")
     env = dict(os.environ, **settings, PAPER_WORKBENCH_TEST_FORENSICS="1")
     for tool in tools:
+        print(f"Loading {tool} dependencies before the integration check…", flush=True)
+        python = BASE / tool / "bin/python"
+        subprocess.run([str(python), "-I", "-c", IMPORTS[tool]], cwd=ROOT,
+                       env=dict(os.environ, HF_HUB_OFFLINE="1", OPENBLAS_NUM_THREADS="1",
+                                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1"),
+                       timeout=240, check=True)
         suite, pattern = TESTS[tool]
         subprocess.run(["node", "--test", "--test-name-pattern=" + pattern,
                         f"tests/{suite}.test.mjs"], cwd=ROOT, env=env, check=True)
@@ -180,5 +193,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(f"Setup failed: {exc}")
