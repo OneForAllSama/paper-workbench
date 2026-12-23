@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'">
+<title>论文评分实验台 · Paper Workbench</title>
+<link rel="stylesheet" href="./demo.css">
+<script type="module" src="./demo.js"></script>
+</head>
+<body>
+<header><nav>
+  <a href="/zh/?view=library" class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 7h12l4 4v14H8z" fill="#fff"/><path d="M12 21v-4m4 4v-7m4 7V11" fill="none" stroke="currentColor" stroke-width="2.4"/></svg>Paper Workbench</a>
+  <a class="back" href="/zh/?view=library">返回文库 ↗</a>
+</nav></header>
+<main>
+  <div class="intro">
+    <div><div class="eyebrow"><i></i> PAPER RANKING &nbsp; / &nbsp; DEMO</div>
+      <h1>论文评分实验台</h1><p>用标题和摘要比较论文，排出下一轮阅读顺序。</p></div>
+    <div class="picker"><label for="provider">评分方式</label><select id="provider" disabled><option>正在连接本机服务…</option></select></div>
+  </div>
+  <div class="notice" id="notice" role="status">正在检查 API…</div>
+  <div class="grid">
+    <section class="input">
+      <div class="heading"><h2 id="editor">添加论文</h2><button class="link" id="sample" type="button">载入示例</button></div>
+      <form id="entry">
+        <label for="title">论文标题</label>
+        <input id="title" placeholder="粘贴标题" required maxlength="8000" autocomplete="off">
+        <label for="abstract">摘要 <small id="count">0 / 8,000</small></label>
+        <textarea id="abstract" placeholder="粘贴原文摘要。使用 NAIP 时请提供至少 50 个英文词。" required maxlength="8000" spellcheck="false"></textarea>
+        <p class="warn" id="warning" role="alert"></p>
+        <div class="actions"><button type="button" id="cancel" class="ghost" hidden>取消</button><button id="add" class="primary" disabled>加入列表</button></div>
+      </form>
+      <div class="foot">本页不会把论文写入文库，刷新后清空本次输入。</div>
+    </section>
+    <section class="results">
+      <div class="heading"><h2>阅读排序 <span id="total">0</span></h2><button id="clear" class="link">清空列表</button></div>
+      <div class="toolbar"><div><strong id="metric"></strong><div role="status" id="status">准备中</div></div>
+        <button class="primary" id="score" disabled>开始评分</button><button class="ghost" id="stop" hidden>停止</button>
+      </div>
+      <ol id="rows"></ol>
+      <p id="empty" hidden>添加论文，或载入三篇虚构论文体验排序。</p>
+      <p id="legend"></p>
+    </section>
+  </div>
+  <details class="api"><summary>查看 API 调用示例</summary><p>命令只使用虚构样例。调用外部模型前请确认服务地址和费用。</p><pre id="curl"></pre></details>
+</main>
+</body>
+</html>

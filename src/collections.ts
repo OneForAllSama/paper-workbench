@@ -21,11 +21,28 @@ export function collectionPapers(papers:Paper[],folders:Collection[],selected:st
   if(selected==='unfiled'){const filed=new Set(folders.filter(f=>f.kind==='custom').flatMap(f=>f.paperIds));return papers.filter(p=>!filed.has(p.id));}
   const ids=new Set(folders.find(f=>f.id===selected)?.paperIds||[]);return papers.filter(p=>ids.has(p.id));
 }
+// The arXiv-only filter can return papers that are already in the library.
+// Route predictions for the same metadata to the persistent copy.
+export function matchLibraryResults(results: Paper[], papers: Paper[]) {
+  const byUrl = new Map(papers.filter(p => p.source === 'arxiv' && p.url).map(p => [p.url, p]));
+  return results.map(p => {
+    const saved = p.id.startsWith('arxiv:') && p.url && byUrl.get(p.url);
+    if (!saved || !p.impactRevision || saved.impactRevision !== p.impactRevision || saved.impactUnavailable) return p;
+    return {...p, id: saved.id, favorite: saved.favorite, impact: saved.impact ?? p.impact};
+  });
+}
+// Preserve the original result order for exact ties and missing scores.
+export function compareImpact(a: Paper, b: Paper) {
+  if (!a.impact || !b.impact) return Number(!!b.impact) - Number(!!a.impact);
+  return b.impact.score - a.impact.score || b.impact.rawScore - a.impact.rawScore;
+}
 export function filterCollectionPapers(papers:Paper[],query:string,tag:string,sort:string,mixed=true) {
   const matcher = libraryMatcher(query,mixed);
-  return papers.filter(p=> (!tag || p.tags?.includes(tag)) && (!query.trim() ||
-    matcher.score([p.title,...(p.authors||[]),...(p.tags||[]),p.abstract||''].join(' '))>0))
-    .sort((a,b)=>sort==='title'?a.title.localeCompare(b.title):String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+  const matches = papers.filter(p=> (!tag || p.tags?.includes(tag)) && (!query.trim() ||
+    matcher.score([p.title,...(p.authors||[]),...(p.tags||[]),p.abstract||''].join(' '))>0));
+  if (sort === 'impact') return matches.sort(compareImpact);
+  if (sort === 'title') return matches.sort((a, b) => a.title.localeCompare(b.title));
+  return matches.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 }
 export function collectionError(error:unknown) {
   const message=error instanceof Error?error.message:String(error);

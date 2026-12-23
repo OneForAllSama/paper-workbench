@@ -77,6 +77,26 @@ See [backup, upgrade and rollback instructions](docs/UPGRADING.md) for archive l
 
 If a PDF is missing its authors, affiliations, or original abstract, use **Extract paper metadata** in the library. Choose a model, review the proposed fields, then apply them. Existing readings and notes are preserved, and the change can be undone.
 
+### Score and filter papers in Discover
+
+Choose a scoring method below the search field. **Auto-score** is off by default. Your browser remembers your choice. With auto-scoring enabled for All sources or arXiv, the workbench shows results first and scores eligible public arXiv records one at a time. Higher scores appear first, with the raw score breaking ties and unscored papers last. Switch back to search order, set a minimum score, or show only the top 3, 5 or 10 papers. Changing a filter or sort order makes no model calls.
+
+- The [NAIP Space](https://huggingface.co/spaces/ssocean/Newborn_Article_Impact_Predict) offers v2.1 quality predictions by default and v1 academic impact estimates. Self-hosted deployments use v1. Each version has a separate cache and ranking. Scores range from 0 to 1 and cannot establish novelty or correctness.
+- **Local rules** counts mentions of methods, evaluation, comparisons, quantitative results and limitations or ablations in the title and abstract. This runs in the browser and reports a count out of five. It does not estimate impact. On rate limits the queue pauses and keeps completed results. Retry the remaining papers later or choose local rules explicitly.
+- Use an English title of at least three words and the original abstract of at least 50 words for NAIP. For a PDF with a missing abstract, review **Extract paper metadata** first. If an arXiv refresh fails, the workbench can show recent cached results for the exact query with a warning, for up to 24 hours.
+
+**Observed citation impact** — Online searches with automatic NAIP scoring also send the search phrase and public arXiv IDs to OpenAlex. Local-only results stay local. Disable auto-scoring or select local rules to stop automatic citation requests. Switch between predicted scores, observed estimates, citation counts and search order. The cutoff follows the selected metric. Open **How it works** for the indexed publication date, peer count, mean and source record.
+
+This approximation of [NAIP v1’s same-period metric](https://arxiv.org/abs/2408.03934) uses the search phrase as a shared topic. Each target is compared with 20–1,000 other works published within six months on either side of its indexed date, ending at the observation date for recent papers. The estimate is `1 − exp(−citations / peer mean)` using cumulative counts. A database may merge preprints with published versions. A zero count is valid. Unknown counts, invalid dates, inadequate samples, zero means or interrupted peer retrieval leave the estimate blank. Topic choice and index coverage affect the result.
+
+Optionally set `PAPER_WORKBENCH_OPENALEX_API_KEY` or select Semantic Scholar with `PAPER_WORKBENCH_S2_API_KEY`. The latter takes precedence. Each snapshot uses one provider. Complete snapshots are fresh for 24 hours. Refreshing citations leaves the predictions untouched. A cached link performs no external requests.
+
+**Privacy** — The public Hugging Face Space logs inputs. Automatic model calls use only titles and abstracts returned by arXiv. PDFs, notes and local edits stay local. For local-only records, choose **Score local results** and check the visible titles and destination before confirming. Exclude unpublished work. The local service caches up to 3,000 successful public scores by model version, endpoint and content. Up to 100 arXiv result sets can be reused for up to 24 hours. The search, prediction and citation caches omit literal queries and stay out of library backups. In the library or saved papers, use **Predict impact**, review your selection and choose **Send and predict** to save v1 estimates locally. Changing a title or abstract invalidates the saved score. To use your own Hugging Face token, set `PAPER_WORKBENCH_NAIP_TOKEN` in the local `.env` and restart the server.
+
+**Verify the public API** — On macOS, run `./scripts/verify-impact.command` after installing dependencies. A hidden prompt accepts an optional [Hugging Face token](https://huggingface.co/settings/tokens). Press Return to use the existing configuration or try anonymously. The script scores a synthetic example and restarts the workbench only after a valid response. A token entered at the prompt lasts for this check and the service it starts. No model weights are downloaded. Queue acceptance does not guarantee inference. Failed papers stay unscored and completed results are preserved.
+
+**Self-hosting** — To keep papers within your own infrastructure or handle public Space outages, [run the optional NAIP v1 service](tools/naip-api/README.md) on a CUDA host or a CPU host with enough memory. Set `PAPER_WORKBENCH_NAIP_API_URL` in the workbench’s `.env` and restart. The review dialog displays the destination. The workbench uses that service exclusively. Changing the endpoint requires fresh review and scoring.
+
 ## Choose how to use AI
 
 | | Model API | Codex / Claude session |

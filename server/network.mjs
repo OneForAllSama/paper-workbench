@@ -56,9 +56,13 @@ function configuredProxy(url) {
         process.env.ALL_PROXY;
 }
 
+export function hasConfiguredProxy(url) {
+  return Boolean(configuredProxy(new URL(url)));
+}
+
 let modelProxyAgent;
 export async function modelFetch(url, options) {
-  if (configuredProxy(new URL(url))) {
+  if (hasConfiguredProxy(url)) {
     modelProxyAgent ||= new EnvHttpProxyAgent({
       httpProxy:
         process.env.http_proxy ||
@@ -284,8 +288,11 @@ export async function validatePublicUrl(input, lookup = publicLookup) {
     addresses = net.isIP(hostname)
       ? [{ address: hostname, family: net.isIP(hostname) }]
       : await lookup(hostname, { all: true, verbatim: true });
-  } catch {
-    throw new ApiError("The URL hostname could not be resolved.", 502);
+  } catch (cause) {
+    const error = new ApiError("The URL hostname could not be resolved.", 502);
+    if (!process.env.DNS_OVER_HTTPS_URL && ["ENOTFOUND", "EAI_AGAIN"].includes(cause?.code))
+      error.code = "SOURCE_DNS";
+    throw error;
   }
   if (
     !addresses.length ||
