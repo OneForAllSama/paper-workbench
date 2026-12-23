@@ -45,6 +45,8 @@ npm run metacheck:up
 npm run metacheck:check
 ```
 
+The pinned API image omits two R helpers. Compose mounts a read-only input adapter that accepts PDF bytes and rejects remote URLs, and copies the bundled app's worker helper into the API directory when needed. The image still performs the statistical checks.
+
 The first command pulls the three images separately with retries, starts the stack, waits for readiness and sends a synthetic PDF through a temporary workbench. It requires at least one module summary before adding the loopback URL to the ignored `.env`. The check command repeats the integration test without starting containers or modifying configuration. After starting or restarting Workbench, choose Integrity check → Optional local tools → Metacheck and run the full PDF check. A count of returned module summaries does not imply a clean report.
 
 - If port 3838 is busy, use `npm run metacheck:up -- --port 3840` on first setup. The workbench HTTP port is independent.

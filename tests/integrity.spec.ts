@@ -40,3 +40,24 @@ test('check a temporary PDF, inspect a figure, and keep verification opt-in',asy
   expect(posts.filter(p=>p.startsWith('/api/integrity/'))).toEqual(['/api/integrity/file']);
   expect(await modal.locator('.ic-content').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBeTruthy();
 });
+
+test('reader actions fit an English paper with an external link and leave the assistant reachable', async ({page}) => {
+  const paper = {id:'integrity-layout',title:'Questions and evidence',authors:[],abstract:'A controlled study.',
+    text:'Original evidence.',url:'https://example.org/study',source:'web',tags:[],createdAt:'2026-10-22T00:00:00Z'};
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const replies:Record<string,unknown> = {
+      '/api/papers':{papers:[paper]}, ['/api/papers/'+paper.id]:{paper},
+      '/api/collections':{collections:[]}, '/api/conversations':{conversations:[]}, '/api/chats':{messages:[]},
+    };
+    await route.fulfill({json:replies[path] ?? {annotations:[],activities:[]}});
+  });
+  await page.goto('/en/?paper='+paper.id);
+  const actions = page.locator('.paper-actions');
+  await expect(actions.getByRole('button',{name:'Integrity check',exact:true})).toBeVisible();
+  await expect(actions.getByRole('link')).toHaveAttribute('href',paper.url);
+  expect(await actions.evaluate(node => node.scrollWidth <= node.clientWidth+1)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1)).toBe(true);
+  await page.getByRole('button',{name:'Open floating assistant',exact:true}).click();
+  await expect(page.getByLabel('Ask the research assistant',{exact:true})).toBeVisible();
+});

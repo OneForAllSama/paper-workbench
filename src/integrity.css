@@ -114,3 +114,7 @@
   .ic-results {grid-template-columns:1fr;gap:4px;}
   .ic-results button {flex-direction:row;justify-content:space-between;align-items:center;min-height:36px;}
 }
+
+/* The source link and English labels need a second row on narrow readers. */
+.paper-actions:has(> .ic-link) {flex-wrap:wrap;}
+.paper-actions > .ic-link {min-height:38px;flex-wrap:wrap;max-width:100%;}

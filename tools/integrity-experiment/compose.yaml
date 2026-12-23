@@ -16,6 +16,19 @@ services:
     restart: unless-stopped
     image: ghcr.io/scienceverse/metacheck_platform_docker:2026-12-21@sha256:f4151ceb212b81aed8697e2da35709556386a74488fce46664da25875d7589df
     depends_on: [grobid]
+    # This release omits two files sourced by the R API and worker.
+    # Use the app's own helper and restrict the input adapter to PDF bytes.
+    volumes:
+      - ./pdf-input.R:/srv/metacheck-api/paper_input.R:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        cd /srv/metacheck-api
+        if [ ! -f llm_first.R ] && [ -f /srv/metacheck-app/llm_first.R ]; then
+          cp /srv/metacheck-app/llm_first.R llm_first.R
+        fi
+        exec /usr/local/bin/start.sh
     environment:
       BIBR_API_URL: ""
       METACHECK_LOCAL: "true"
