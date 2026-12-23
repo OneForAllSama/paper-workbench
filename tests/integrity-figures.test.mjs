@@ -122,7 +122,7 @@ class KeypointCopyMoveDetector:
         assert Path(image).read_bytes()[1:4] == b'PNG'
         return {'success':True, 'found_forgery':Path(image).stem=='1'}
     def detect_cross_image(self,left,right):
-        return {'success':True, 'found_forgery':Path(left).stem=='0' and Path(right).stem=='2'}
+        return {'success':True, 'found_forgery':(Path(left).stem, Path(right).stem) in [('0','2'),('1','23')]}
 `);
   process.env[keys[0]]='/usr/bin/python3';
   process.env[keys[1]]=root;
@@ -133,6 +133,24 @@ class KeypointCopyMoveDetector:
   assert.deepEqual(result.elies.matches,[{a:'p. 1 · #1',b:'p. 2 · #1'},{a:'p. 1 · #2',b:'p. 1 · #2'}]);
   assert.equal(result.elies.checkedPairs,6);
   assert.equal(result.elies.attemptedPairs,6);
+  const doc=await PDFDocument.create();
+  const tile=createCanvas(80,80),ctx=tile.getContext('2d');
+  ctx.fillStyle='teal';ctx.fillRect(0,0,40,80);
+  const raster=await doc.embedPng(tile.toBuffer('image/png'));
+  for(let i=0;i<24;i++)doc.addPage([140,140]).drawImage(raster,{x:20,y:20,width:80,height:80});
+  const stages=[];
+  let previews;
+  const large=await checkFigures({pdfBytes:await doc.save(),elies:true,
+    onImages:rows=>{previews=rows;},onStage:(...tick)=>stages.push(tick)});
+  assert.equal(large.scanned,24);
+  assert.equal(large.truncated,false);
+  assert.equal(large.duplicatesTruncated,true);
+  assert.equal(previews.length,24);
+  assert.equal(large.elies.checked,24);
+  assert.equal(large.elies.checkedPairs,300);
+  assert.equal(large.elies.totalPairs,300);
+  assert.deepEqual(stages,Array.from({length:301},(_,i)=>['elies',i,300]));
+  assert.ok(large.elies.matches.some(m=>m.a===previews[1].label&&m.b===previews[23].label));
   const stub=join(root,'src','detector.py');
   await writeFile(stub,`
 from pathlib import Path
@@ -205,8 +223,8 @@ test('bounded vector charts require a caption and leave the detector budget for 
   doc.addPage([500,440]).drawImage(raster,{x:10,y:10,width:100,height:100});
   const second=await scan();
   assert.equal(second.scanned,13);
-  assert.equal(images.length,12);
-  assert.ok(images.every(i=>!i.label.includes('vector')));
+  assert.equal(images.length,13);
+  assert.equal(images[12].label,'p. 1 · #1 · vector');
   assert.equal(images[11].label,'p. 5 · #1');
 });
 

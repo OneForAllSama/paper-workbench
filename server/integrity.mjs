@@ -206,7 +206,7 @@ export function registerIntegrity(app, {store, wrap, getSearchPaper, paperById, 
         try {
           update('images',0,0,{...result,checkedAt:new Date().toISOString()});
           result.figures=await checkFigures({pdfBytes,figures,ai:!!body.ai,elies:!!body.elies,signal,fetchImpl,
-            onStage:stage=>update(stage),onImages:images=>{previews=images;}});
+            onStage:update,onImages:images=>{previews=images;}});
         } catch {result.figures={status:'unavailable'};}
         if(body.paperdiff && !signal.aborted){
           assertCurrent();

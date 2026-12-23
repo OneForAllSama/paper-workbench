@@ -1,3 +1,4 @@
+import {eliesProgress} from './integrity-elies.mjs';
 import {Worker} from 'node:worker_threads';
 import {execFile} from 'node:child_process';
 import {statSync} from 'node:fs';
@@ -60,19 +61,20 @@ function extract(bytes,figures,includeImages,signal){
 
 // No user paths or shell expressions from the HTTP request. The two optional
 // detectors run independently and receive only area pixels via a private pipe.
-async function runDetector(config,key,images,signal){
+async function runDetector(config,key,images,signal,progress){
   let directory;
   try{
     directory=await mkdtemp(join(tmpdir(),'pw-figures-'));
     return await new Promise(resolve=>{
       const child=execFile(config.python,['-IB',adapter,key,config[key],directory],{
-        cwd:directory,signal,timeout:45_000,killSignal:'SIGKILL',maxBuffer:64*1024,windowsHide:true,
+        cwd:directory,signal,timeout:progress?90_000:45_000,killSignal:'SIGKILL',maxBuffer:64*1024,windowsHide:true,
         env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,
           HF_HUB_OFFLINE:'1',OMP_NUM_THREADS:'2',OPENBLAS_NUM_THREADS:'2'},
       },(error,stdout)=>{
         if(error)return resolve(null);
-        try{resolve(JSON.parse(stdout));}catch{resolve(null);}
+        try{resolve(JSON.parse(stdout.trim().split('\n').at(-1)));}catch{resolve(null);}
       });
+      if(progress)child.stdout.on('data',chunk=>progress.accept(chunk.toString('utf8')));
       child.stdin?.on('error',()=>child.kill('SIGKILL'));
       child.stdin?.end(JSON.stringify(images.map(i=>Buffer.from(i.png).toString('base64'))));
     });
@@ -95,11 +97,11 @@ export async function checkFigures({pdfBytes,figures=[],ai=false,elies=false,sig
     const data=await extract(pdfBytes,figures,useAi||useElies||typeof onImages==='function',signal);
     signal?.throwIfAborted();
     if(!data||data.error)return report;
-    const {scanned,truncated,duplicates,images}=data;
+    const {scanned,truncated,duplicates,duplicatesTruncated,images,panels}=data;
     // Server-only preview handoff. Images stay out of the report and use the
     // same bounded, raster-first selection and labels as the two detectors.
     onImages?.(images);
-    Object.assign(report,{status:scanned?'ok':'empty',scanned,truncated,duplicates});
+    Object.assign(report,{status:scanned?'ok':'empty',scanned,truncated,duplicates,duplicatesTruncated,panels});
     if(!images.length){
       if(useAi)report.ai.status='empty';
       if(useElies)report.elies.status='empty';
@@ -107,36 +109,20 @@ export async function checkFigures({pdfBytes,figures=[],ai=false,elies=false,sig
     }
     if(useAi){
       onStage?.('ai');
-      const scores=await runDetector(config,'ai',images,signal);
+      const batch=images.slice(0,12);
+      const scores=await runDetector(config,'ai',batch,signal);
       signal?.throwIfAborted();
-      if(Array.isArray(scores)&&scores.length===images.length&&scores.every(s=>Number.isFinite(s)&&s>=0&&s<=1)){
-        report.ai={status:scores.length<scanned?'partial':'ok',scores:scores.map((score,i)=>({image:images[i].label,score}))};
+      if(Array.isArray(scores)&&scores.length===batch.length&&scores.every(s=>Number.isFinite(s)&&s>=0&&s<=1)){
+        report.ai={status:scores.length<scanned?'partial':'ok',scores:scores.map((score,i)=>({image:batch[i].label,score}))};
       }
     }
     if(useElies){
-      onStage?.('elies');
-      const batch=images.slice(0,4);
-      const result=await runDetector(config,'elies',batch,signal);
+      const progress=eliesProgress(images,onStage);
+      onStage?.('elies',0,progress.total);
+      const result=await runDetector(config,'elies',images,signal,progress);
       signal?.throwIfAborted();
-      const matches=Array.isArray(result)?result:result?.matches;
-      const skipped=Array.isArray(result)?[]:result?.skipped;
-      const attemptedPairs=batch.length*(batch.length+1)/2;
-      const valid=p=>Array.isArray(p)&&p.slice(0,2).every(i=>Number.isInteger(i)&&i>=0&&i<batch.length)&&p[0]<=p[1];
-      if(Array.isArray(matches)&&Array.isArray(skipped)&&matches.length+skipped.length<=attemptedPairs&&
-          matches.every(p=>valid(p)&&p.length===2)&&skipped.every(p=>valid(p)&&p.length===3&&['sparse','failed'].includes(p[2]))){
-        const key=([i,j])=>i*batch.length+j;
-        if(new Set([...matches,...skipped].map(key)).size!==matches.length+skipped.length)return report;
-        const missing=new Set(skipped.map(key));
-        const covered=new Set();
-        for(let i=0;i<batch.length;i++)for(let j=i;j<batch.length;j++){
-          if(!missing.has(key([i,j])))covered.add(i).add(j);
-        }
-        const checkedPairs=attemptedPairs-skipped.length;
-        const status=!skipped.length?'ok':checkedPairs?'partial':
-          skipped.every(p=>p[2]==='sparse')?'insufficient':'unavailable';
-        report.elies={status,pairs:checkedPairs?matches.length:null,checked:covered.size,checkedPairs,attemptedPairs,
-          matches:matches.map(([i,j])=>({a:batch[i].label,b:batch[j].label}))};
-      }
+      const summary=progress.finish(result);
+      if(summary)report.elies=summary;
     }
     return report;
   }finally{active--;}

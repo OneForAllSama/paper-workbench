@@ -1,4 +1,5 @@
 import type {Preview} from './IntegrityVerification';
+import {EliesEvidence,PanelEvidence,type EliesReport,type PanelReport} from './IntegrityFigures';
 import {t} from './i18n';
 import {AlertTriangle,Check,Minus,ArrowUpRight} from 'lucide-react';
 
@@ -15,8 +16,8 @@ export type Audit={title?:string,pageCount?:number,scope:string,checkedAt:string
     settings?:{key:string,value:string,evidence:string,ambiguous:boolean}[],settingsTruncated?:boolean,
     configs:{key:string,paper:string,code:string,mismatch:boolean}[]},
   binaryEvidence?:{status:string,values?:Record<string,number>,evidence?:string,inconsistent?:boolean},
-  figures?:{previews?:Preview[],status:string,scanned:number,truncated:boolean,duplicates:{a:string,b:string,kind:string}[],
-    ai?:{status:string,scores:{image:string,score:number}[]},elies?:{status:string,pairs:number|null,checked?:number,checkedPairs?:number,attemptedPairs?:number,matches?:{a:string,b:string}[]}},
+  figures?:{previews?:Preview[],status:string,scanned:number,truncated:boolean,duplicatesTruncated?:boolean,duplicates:{a:string,b:string,kind:string}[],
+    ai?:{status:string,scores:{image:string,score:number}[]},elies?:EliesReport,panels?:PanelReport},
   paperdiff?:{status:string,detail?:string,counts?:{match:number,conflict:number,ambiguous:number,missingCode:number,missingPaper:number}},
   metacheck?:{status:string,checks:{key:string,detail:string}[]}};
 export type BinaryTest={status:string,inconsistent?:boolean,checkedAt:string,values:Record<string,number>};
@@ -27,10 +28,10 @@ export function summarize({audit:a,records:r,binary}:Findings){
   const f=a?.figures, data=a?.analysis, refs=r?.refIntegrity;
   const notice=r?.target.status==='notice';
   const refNotice=!!refs?.flagged || r?.references.some(x=>x.status==='notice') || refs?.references.some(x=>x.status==='notice');
-  const duplicate=!!f?.duplicates?.length || !!f?.elies?.pairs;
+  const duplicate=!!f?.duplicates?.length || !!f?.elies?.pairs || !!f?.panels?.matches.length;
   const issue=!!binary?.inconsistent||!!a?.binaryEvidence?.inconsistent||!!data?.deltas?.some(x=>x.mismatch)||!!data?.averages?.some(x=>x.mismatch)||!!a?.paperdiff?.counts?.conflict||!!data?.configs.some(x=>x.mismatch)||!!data?.metrics.some(x=>x.mismatch);
   const evidence=[r&&matched(r.target),refs?.checked||r?.references.some(matched),a?.scope==='text',
-    a&&checkCount(a)>0||binary?.status==='ok',data?.configs.length||a?.paperdiff?.counts?.match||a?.paperdiff?.counts?.conflict,(f?.scanned??0)>1||f?.elies?.checked,f?.ai?.scores.length||f?.previews?.some(p=>Object.values(p.results||{}).some(v=>v.status==='ok'))];
+    a&&checkCount(a)>0||binary?.status==='ok',data?.configs.length||a?.paperdiff?.counts?.match||a?.paperdiff?.counts?.conflict,(f?.scanned??0)>1||f?.elies?.checked||f?.panels?.checkedPairs,f?.ai?.scores.length||f?.previews?.some(p=>Object.values(p.results||{}).some(v=>v.status==='ok'))];
   return {notice,refNotice,review:!!(notice||refNotice||duplicate||issue),
     covered:evidence.filter(Boolean).length,total:evidence.length,
     reproducible:data?.signals.filter(s=>s.evidence).length??0};
@@ -206,16 +207,14 @@ export function FigureEvidence({audit}:{audit:Audit}){
   if(!f)return null;
   const scores=f.ai?.scores||[];
   return <section id="ic-figures"><h3>{t('科研图片','Scientific figures')}</h3>
-    {f.scanned?<><p>{t('检查区域','Regions scanned')} {f.scanned} · {f.scanned>1?t('整图相似候选 ','Similar regions ')+f.duplicates.length:t('区域不足，无法两两比对','Insufficient regions for comparison')}
-      {f.truncated&&t(' · 部分扫描',' · Partial scan')}</p>
+    {f.scanned?<><p>{t('检查区域','Regions scanned')} {f.scanned} · {f.scanned>1?t('整图相似候选 ','Similar regions ')+f.duplicates.length:t('区域不足，无法两两比对','Insufficient regions for comparison')}</p>
+      {f.duplicatesTruncated&&<small>{t('整图候选仅列出前 40 组。','Only the first 40 whole-region candidates are shown.')}</small>}
       {f.duplicates.map((d,i)=><div key={i} className="ic-alert">{d.a} ↔ {d.b} · {names[d.kind]||d.kind}</div>)}
-      <small>{t('仅检查可提取的图片区域，重复使用图例或图标可能是合理的。','Only extractable regions are examined. Repeated legends or icons can be intentional.')}</small></>:
+      <small>{t('编号对应每页提取的区域。范围仅限可提取的图片，图标和图例可能重复使用。','Numbers identify extracted regions on each page. Only extractable regions are examined. Repeated legends or icons can be intentional.')}</small></>:
       <p>{f.status==='empty'?t('未提取到适合比较的图片。','No comparable images were extracted.'):t('本次图片扫描未完成。','Image scan incomplete.')}</p>}
-    {f.elies&&f.elies.status!=='off'&&<p>ELIES · {!!f.elies.attemptedPairs&&<>{t('已比对','Comparisons')} {f.elies.checkedPairs}/{f.elies.attemptedPairs} · </>}{f.elies.status==='insufficient'?t('特征点不足','Insufficient keypoints'):f.elies.pairs===null?t('未完成','Incomplete'):t('局部相似候选 ','Local similarity candidates ')+f.elies.pairs}</p>}
-    {f.elies?.matches?.map((pair,i)=><div key={i} className="ic-alert">{pair.a===pair.b?
-        <>{pair.a} · {t('图内局部相似','Within-image similarity')}</>:
-        <>{pair.a} ↔ {pair.b} · {t('跨图局部相似','Similarity across images')}</>}</div>)}
-    {!!f.elies?.matches?.length&&<small>{t('页码后的编号指提取区域。请对照原图检查坐标轴、图例与重复结构。','Numbers refer to extracted regions on each page. Compare axes, legends and repeated structures against the original.')}</small>}
+    {f.truncated&&<p className="ic-alert">{t('仅扫描部分内容。最多提取前 40 页中的 24 个区域，复杂或无法读取的页面也可能被跳过。','Partial scan. Up to 24 regions are extracted from the first 40 pages. Complex or unreadable pages may be skipped.')}</p>}
+    {f.panels&&<PanelEvidence key={audit.checkedAt} report={f.panels} previews={f.previews} scanned={f.scanned}/>}
+    {f.elies&&<EliesEvidence report={f.elies} scanned={f.scanned}/>}
     {scores.length?<details open><summary>{t('本机模型 Community Forensics','Local · Community Forensics')} · {scores.length} / {f.scanned} · {t('最高模型分数','Highest score')} {percent(Math.max(...scores.map(s=>s.score)))}</summary>
       {scores.map((s,i)=><div key={i}>{s.image} · {percent(s.score)}</div>)}
       <small>{t('本机模型分数不能当作 AI 生成概率。科研图表、示意图和压缩图片尤其容易误判。','Community Forensics model confidence. Scientific or compressed images may be misclassified.')}</small>

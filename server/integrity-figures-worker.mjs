@@ -4,11 +4,15 @@ import path from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {getDocument,OPS,Util,VerbosityLevel} from 'pdfjs-dist/legacy/build/pdf.mjs';
 
+import {splitPanels} from './integrity-panels.mjs';
+import {panelComparison} from './integrity-panel-matching.mjs';
+
+const panels=panelComparison();
 const root=path.dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const maxPages=40,maxImages=24,maxOperations=80_000;
 const side=48;
 const samples=[],duplicates=[];
-let truncated=false;
+let truncated=false,duplicatesTruncated=false;
 
 // Some charts (notably TikZ) consist solely of paths inside a PDF q/Q
 // graphics-state group. Aggregate children once on restore, never across
@@ -23,6 +27,7 @@ function extend(group,[left,top,right,bottom],count){
 // pixels, not just PDF object names: one XObject can have multiple transforms.
 async function regions(ops,viewport,crops,page){
   const rects=[];
+  const backgrounds=[];
   const add=({x,y,width,height},vector=false)=>{
     if(![x,y,width,height].every(Number.isFinite))return;
     const left=Math.max(0,Math.round(x)),top=Math.max(0,Math.round(y));
@@ -50,7 +55,13 @@ async function regions(ops,viewport,crops,page){
   let paths=0;
   function image(local){
     const [a,b,c,d,e,f]=local?Util.transform(matrix,local):matrix;
-    add({x:e+Math.min(a,0)+Math.min(c,0),y:f+Math.min(b,0)+Math.min(d,0),width:Math.abs(a)+Math.abs(c),height:Math.abs(b)+Math.abs(d)});
+    const placement={x:e+Math.min(a,0)+Math.min(c,0),y:f+Math.min(b,0)+Math.min(d,0),
+      width:Math.abs(a)+Math.abs(c),height:Math.abs(b)+Math.abs(d)};
+    // A full-page watermark may precede and obscure every real figure in
+    // the overlap filter. Prefer a smaller placement, regardless of order.
+    if(placement.width>=viewport.width*.97&&placement.height>=viewport.height*.97){
+      if(!backgrounds.length)backgrounds.push(placement);
+    }else add(placement);
   }
   for(let i=0;i<ops.fnArray.length;i++){
     const op=ops.fnArray[i],args=ops.argsArray[i];
@@ -149,6 +160,10 @@ async function regions(ops,viewport,crops,page){
       add({x:left,y:top,width:box.width+2*pad,height:end-top},true);
     }
   }
+  if(!rects.length&&backgrounds.length){
+    const text=await page.getTextContent().catch(()=>null);
+    if(!text?.items.some(item=>item.str?.length>=35))add(backgrounds[0]);
+  }
   return rects;
 }
 
@@ -171,7 +186,7 @@ function compare(a,b){
   const rmse=Math.sqrt(best/(3*side**2));
   if(rmse<=Math.min(7,0.16*Math.min(a.deviation,b.deviation))){
     if(duplicates.length<40)duplicates.push({a:a.label,b:b.label,kind});
-    else truncated=true;
+    else duplicatesTruncated=true;
   }
 }
 
@@ -190,13 +205,15 @@ function sample(canvas,{x,y,w,h,vector},label){
   if(!(deviation>=10))return;
   const entry={label:vector?label+' · vector':label,ratio:w/h,rgb,deviation,vector};
   for(const previous of samples)compare(previous,entry);
-  // Preserve the detector budget for raster images before taking charts.
-  const selected=samples.filter(s=>s.png);
-  const replace=!vector&&selected.findLast(s=>s.vector);
-  if(workerData.includeImages&&(selected.length<12||replace)){
-    if(selected.length===12)delete replace.png;
-    const scale=Math.min(1,640/Math.max(w,h));
-    const small=createCanvas(Math.round(w*scale),Math.round(h*scale));
+  const scale=Math.min(1,1024/Math.max(w,h));
+  const region=createCanvas(Math.round(w*scale),Math.round(h*scale));
+  const context=region.getContext('2d');
+  context.drawImage(canvas,x,y,w,h,0,0,region.width,region.height);
+  const raster=context.getImageData(0,0,region.width,region.height);
+  panels.add(entry.label,raster,splitPanels(raster,panels.limit));
+  if(workerData.includeImages){
+    const thumb=Math.min(1,640/Math.max(w,h));
+    const small=createCanvas(Math.round(w*thumb),Math.round(h*thumb));
     small.getContext('2d').drawImage(canvas,x,y,w,h,0,0,small.width,small.height);
     entry.png=small.toBuffer('image/png');
   }
@@ -206,7 +223,7 @@ function sample(canvas,{x,y,w,h,vector},label){
 let task;
 try{
   task=getDocument({data:workerData.bytes,isEvalSupported:false,useSystemFonts:true,
-    maxImageSize:12_000_000,canvasMaxAreaInBytes:32_000_000,verbosity:VerbosityLevel.ERRORS,
+    maxImageSize:24_000_000,canvasMaxAreaInBytes:32_000_000,verbosity:VerbosityLevel.ERRORS,
     standardFontDataUrl:path.join(root,'standard_fonts/'),wasmUrl:path.join(root,'wasm/')});
   const pdf=await task.promise;
   truncated=pdf.numPages>maxPages;
@@ -233,7 +250,7 @@ try{
       truncated=true;
     }finally{page?.cleanup();}
   }
-  parentPort.postMessage({scanned:samples.length,truncated,duplicates,
+  parentPort.postMessage({scanned:samples.length,truncated,duplicates,duplicatesTruncated,panels:panels.finish(),
     images:samples.filter(s=>s.png).sort((a,b)=>Number(a.vector)-Number(b.vector)).map(({label,png})=>({label,png}))});
 }catch{parentPort.postMessage({error:true});}
 finally{await task?.destroy().catch(()=>{});}

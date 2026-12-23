@@ -38,6 +38,7 @@ function progressMessage(p:Progress){
     ai:t('Community Forensics 正在检测生成特征…','Community Forensics is running…'),
     elies:t('ELIES 正在比对局部区域…','ELIES is comparing regions…'),
     config:t('正在比对配置…','Comparing settings…'),metacheck:t('正在运行 Metacheck…','Running Metacheck…')};
+  if(p.stage==='elies'&&p.total)return t('ELIES 已尝试比对 ','ELIES comparisons attempted ')+(p.bytes??0)+'/'+p.total;
   if(p.stage==='download'){
     const size=(n:number)=>(n/1048576).toFixed(2)+' MiB';
     if(!p.bytes)return t('正在等待 arXiv 返回 PDF…','Waiting for arXiv…');
@@ -52,13 +53,13 @@ function PdfProgress({progress:p,cancel}:{progress:Progress,cancel:()=>void}){
     const timer=window.setInterval(()=>setSeconds(Math.floor((Date.now()-start)/1000)),1000);
     return ()=>window.clearInterval(timer);
   },[]);
-  const ratio=p.stage==='download'&&p.total?Math.min(100,Math.floor(100*(p.bytes||0)/p.total)):null;
+  const ratio=(p.stage==='download'||p.stage==='elies')&&p.total?Math.min(100,Math.floor(100*(p.bytes||0)/p.total)):null;
   return <div className="ic-progress">
     <div className="ic-running"><Loader2 size={14} className="spin"/>
       <span role="status">{progressMessage(p)}{ratio!==null?' · '+ratio+'%':''}</span>
       <span>{seconds} s</span><button type="button" onClick={cancel}>{t('取消','Cancel')}</button>
     </div>
-    {ratio!==null&&<progress aria-label={t('PDF 下载','PDF download')} max={100} value={ratio}/>}
+    {ratio!==null&&<progress aria-label={p.stage==='elies'?t('ELIES 比对进度','ELIES progress'):t('PDF 下载','PDF download')} max={100} value={ratio}/>}
     {p.preview?.scope==='text'?<small>{t('正文已读完，可先查看下方复现信息和实验指标。','Full text ready. Review the evidence below while the rest runs.')}</small>:
       p.stage==='download'&&seconds>=10&&<small>{t('下载较慢。可继续等待，或直接选择本机 PDF 核查。','Slow transfer. You can wait or switch to a local PDF.')}</small>}
   </div>;
@@ -447,7 +448,7 @@ function IntegrityPanel({paper,initial,item,onClose,update}:{paper?:Paper,initia
             <label key={label}><input type="checkbox" disabled={!enabled||!!busy} checked={!!enabled&&value} onChange={e=>set(e.target.checked)}/>{label} {label==='Metacheck'?(enabled?t('· 本机已连接','· Connected locally'):t('· 本机未连接','· Disconnected')):!enabled&&t('· 未配置','· Not configured')}</label>)}
           <small>{t('勾选 Metacheck 后，整份 PDF 将交给本机服务检查统计报告和伦理声明。Community Forensics 与 ELIES 仅在本机检查图片。','When selected, local Metacheck receives the full PDF to check statistics and ethics statements. Community Forensics and ELIES check images locally.')}</small>
         </details>}
-        {canPdf&&<small className="ic-tool-note">{[t('复现信息','Reproducibility'),t('实验一致性','Consistency'),t('图片比对','Figure comparison'),ai&&caps?.ai&&'Community Forensics',elies&&caps?.elies&&'ELIES',diff&&caps?.paperdiff&&config.trim()&&'paperdiff',metacheck&&caps?.metacheck&&'Metacheck'].filter(Boolean).join(' · ')}</small>}
+        {canPdf&&<small className="ic-tool-note">{[t('复现信息','Reproducibility'),t('实验一致性','Consistency'),t('整图与子图比对','Figure and panel comparison'),ai&&caps?.ai&&'Community Forensics',elies&&caps?.elies&&'ELIES',diff&&caps?.paperdiff&&config.trim()&&'paperdiff',metacheck&&caps?.metacheck&&'Metacheck'].filter(Boolean).join(' · ')}</small>}
         <div className="ic-actions ic-run">
           <button type="button" className="ic-primary" disabled={!!busy||lost||!caps||!!(canPdf&&!isLocal&&!caps.online&&!caps.upload)}
             onClick={()=>void request(canPdf?'pdf':'text')}>

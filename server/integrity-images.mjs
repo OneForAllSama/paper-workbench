@@ -41,7 +41,7 @@ export function integrityImages(app,{wrap,searchOffline,fetchImpl}){
       if(!controller.signal.aborted)res.json({...result,checkedAt:new Date().toISOString()});
     }finally{running--;res.off('close',close);}
   }));
-  return crops=>crops.slice(0,12).map(({label,png})=>{
+  return crops=>crops.slice(0,24).map(({label,png})=>{
     const bytes=Buffer.from(png);
     const id=randomUUID(),ttl=30*60*1000;
     while(images.size&&(images.size>=120||used+bytes.length>maxBytes))remove(images.keys().next().value);
