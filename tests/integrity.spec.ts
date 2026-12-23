@@ -46,7 +46,9 @@ test('reader actions fit an English paper with an external link and leave the as
     text:'Original evidence.',url:'https://example.org/study',source:'web',tags:[],createdAt:'2026-10-22T00:00:00Z'};
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path === '/api/events') return route.continue();
     const replies:Record<string,unknown> = {
+      '/api/settings':{provider:'openai',model:'test-model',modelConfigured:false,apiKeyConfigured:false,baseUrl:'https://example.org/v1'},
       '/api/papers':{papers:[paper]}, ['/api/papers/'+paper.id]:{paper},
       '/api/collections':{collections:[]}, '/api/conversations':{conversations:[]}, '/api/chats':{messages:[]},
     };
